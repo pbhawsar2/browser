@@ -25,9 +25,13 @@ int main() {
     CHECK(pwr.targetRefreshHz() == 144.0);
     CHECK(pwr.timerSlackNs() == 50'000UL);
 
-    pwr.setManualTurbo(false);  // Force battery saver on AC
+    pwr.setManualTurbo(false);  // Force battery saver on AC (keeps OS display refresh rate untouched)
     CHECK(pwr.isBatteryMode());
+    CHECK(pwr.targetRefreshHz() == 144.0);
+    pwr.setCinema60Hz(true);
     CHECK(pwr.targetRefreshHz() == 60.0);
+    pwr.setCinema60Hz(false);
+    CHECK(pwr.targetRefreshHz() == 144.0);
     CHECK(pwr.telemetryIntervalMs(false) == 5000);
     CHECK(pwr.telemetryIntervalMs(true) == 2000);
 

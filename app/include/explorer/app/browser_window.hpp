@@ -103,6 +103,7 @@ public:
     void handleWindowDestroyed();
     bool handleCanClose();
     bool handleAccelerator(int command_id);
+    void handleWindowBoundsChanged(const CefRect& new_bounds);
     int desiredChromeHeight() const;
     std::string linuxAppId() const { return cfg_.app_id.empty() ? "explorer" : cfg_.app_id; }
 
@@ -145,6 +146,8 @@ private:
     void pushChromeProgress(bool loading, double progress);
     void pushHudState(const explorer::hal::TelemetrySnapshot& snap);
     void updateChromeLayout(bool force = false);
+    void requestWindowFullscreen(bool fullscreen);
+    void flushPendingFullscreenLayout(uint64_t seq);
     void ensureHudCreated();
     void setHudVisible(bool visible, const std::string& tab = "");
     void setFindBarVisible(bool visible);
@@ -217,6 +220,12 @@ private:
     bool find_visible_ = false;
     bool scroll_hidden_ = false;
     bool html_fullscreen_ = false;
+    bool window_fullscreen_before_html_ = false;
+    bool pending_fullscreen_layout_ = false;
+    bool pending_fullscreen_target_ = false;
+    bool fullscreen_bounds_seen_ = false;
+    bool was_maximized_before_fullscreen_ = false;
+    uint64_t fullscreen_transition_seq_ = 0;
     bool closing_ = false;
     bool telemetry_in_flight_ = false;
     bool telemetry_pending_full_ = false;

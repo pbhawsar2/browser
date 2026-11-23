@@ -298,6 +298,10 @@ public:
     bool OnAccelerator(CefRefPtr<CefWindow> /*window*/, int command_id) override {
         return owner_ ? owner_->handleAccelerator(command_id) : false;
     }
+    void OnWindowBoundsChanged(CefRefPtr<CefWindow> /*window*/,
+                               const CefRect& new_bounds) override {
+        if (owner_) owner_->handleWindowBoundsChanged(new_bounds);
+    }
     bool IsFrameless(CefRefPtr<CefWindow> /*window*/) override { return frameless_; }
     bool CanResize(CefRefPtr<CefWindow> /*window*/) override { return true; }
     bool CanMaximize(CefRefPtr<CefWindow> /*window*/) override { return true; }
@@ -733,13 +737,18 @@ void BrowserWindow::openNewTab(const std::string& url, bool activate) {
 
 void BrowserWindow::activateTab(uint64_t tab_id) {
     CEF_REQUIRE_UI_THREAD();
+    bool exited_html_fullscreen = false;
     if (active_tab_id_ != 0 && active_tab_id_ != tab_id) {
         if (find_visible_) {
             if (auto* prev = activeTabEntry(); prev && prev->view && prev->view->GetBrowser()) {
                 prev->view->GetBrowser()->GetHost()->StopFinding(true);
             }
         }
-        html_fullscreen_ = false;
+        if (html_fullscreen_) {
+            html_fullscreen_ = false;
+            exited_html_fullscreen = !window_fullscreen_before_html_;
+            window_fullscreen_before_html_ = false;
+        }
     }
     setHudVisible(false);
     scroll_hidden_ = false;
@@ -751,7 +760,11 @@ void BrowserWindow::activateTab(uint64_t tab_id) {
             if (is_active) t.view->RequestFocus();
         }
     }
-    updateChromeLayout();
+    if (exited_html_fullscreen) {
+        requestWindowFullscreen(false);
+    } else {
+        updateChromeLayout();
+    }
     pushChromeState();
     reconcileRendererPriorities();
     updateModuleSleepState();
@@ -850,6 +863,7 @@ void BrowserWindow::cycleTab(int delta) {
 
 void BrowserWindow::updateChromeLayout(bool force) {
     if (!chrome_view_) return;
+    if (!force && pending_fullscreen_layout_) return;
     int h = desiredChromeHeight();
     if (!force && h == last_chrome_height_) return;
     last_chrome_height_ = h;
@@ -857,6 +871,76 @@ void BrowserWindow::updateChromeLayout(bool force) {
     chrome_view_->InvalidateLayout();
     if (root_panel_) root_panel_->InvalidateLayout();
     if (window_) window_->Layout();
+}
+
+void BrowserWindow::requestWindowFullscreen(bool fullscreen) {
+    CEF_REQUIRE_UI_THREAD();
+    if (!window_ || window_->IsClosed()) {
+        pending_fullscreen_layout_ = false;
+        fullscreen_bounds_seen_ = false;
+        updateChromeLayout();
+        return;
+    }
+    // Idempotent guard: if an async transition to the same target state is already in flight
+    // (e.g., Escape key followed 2ms later by YouTube's document.exitFullscreen() callback),
+    // do not flush chrome layout early before Wayland's configure + ack_configure completes.
+    if (pending_fullscreen_layout_ && pending_fullscreen_target_ == fullscreen) {
+        return;
+    }
+    if (!pending_fullscreen_layout_ && window_->IsFullscreen() == fullscreen) {
+        updateChromeLayout();
+        return;
+    }
+    if (fullscreen && !window_->IsFullscreen()) {
+        was_maximized_before_fullscreen_ = window_->IsMaximized();
+    }
+    // On Wayland, SetFullscreen() is asynchronous: Mutter sends xdg_surface.configure with
+    // the new geometry. Deferring chrome_view_ visibility/layout until shortly after
+    // OnWindowBoundsChanged prevents a stale full-surface repaint or a cold chrome_view_
+    // wake-up from delaying ack_configure and deadlocking Mutter/WaylandFrameManager.
+    pending_fullscreen_layout_ = true;
+    pending_fullscreen_target_ = fullscreen;
+    fullscreen_bounds_seen_ = false;
+    const uint64_t seq = ++fullscreen_transition_seq_;
+    window_->SetFullscreen(fullscreen);
+    if (!fullscreen && was_maximized_before_fullscreen_ && !window_->IsMaximized()) {
+        window_->Maximize();
+    }
+    auto tok = life_token_;
+    CefPostDelayedTask(
+        TID_UI,
+        new GuardedUiTask(tok, [this, seq]() { flushPendingFullscreenLayout(seq); }),
+        fullscreen ? 120 : 60);
+}
+
+void BrowserWindow::handleWindowBoundsChanged(const CefRect& /*new_bounds*/) {
+    CEF_REQUIRE_UI_THREAD();
+    if (!pending_fullscreen_layout_ || fullscreen_bounds_seen_) return;
+    fullscreen_bounds_seen_ = true;
+    const uint64_t seq = fullscreen_transition_seq_;
+    // Wait briefly after Wayland delivers xdg_surface.configure so Viz can commit and
+    // ack_configure the resized frame immediately without stalling on a cold/hidden
+    // chrome_view_ renderer waking up from SetVisible(true).
+    auto tok = life_token_;
+    CefPostDelayedTask(
+        TID_UI,
+        new GuardedUiTask(tok, [this, seq]() { flushPendingFullscreenLayout(seq); }),
+        40);
+}
+
+void BrowserWindow::flushPendingFullscreenLayout(uint64_t seq) {
+    CEF_REQUIRE_UI_THREAD();
+    if (!pending_fullscreen_layout_ || seq != fullscreen_transition_seq_) return;
+    pending_fullscreen_layout_ = false;
+    fullscreen_bounds_seen_ = false;
+    const bool exited_fullscreen = !pending_fullscreen_target_;
+    updateChromeLayout(true);
+    if (exited_fullscreen && was_maximized_before_fullscreen_) {
+        was_maximized_before_fullscreen_ = false;
+        if (window_ && !window_->IsClosed() && !window_->IsFullscreen() && !window_->IsMaximized()) {
+            window_->Maximize();
+        }
+    }
 }
 
 void BrowserWindow::ensureHudCreated() {
@@ -1322,6 +1406,9 @@ void BrowserWindow::onChromeCommand(const std::string& cmd, const std::string& a
         pushHudState(last_snap_);
     } else if (cmd == "toggle_cinema60") {
         power_policy_.setCinema60Hz(!power_policy_.cinema60Hz());
+        if (services_.display_ctrl && !services_.hw.tuning_disabled) {
+            services_.display_ctrl->setEdpRefreshRateAsync(power_policy_.targetRefreshHz());
+        }
         syncSystemPower();
         pushHudState(last_snap_);
     } else if (cmd == "cycle_theme" || cmd == "set_theme") {
@@ -1587,9 +1674,12 @@ void BrowserWindow::onChromeCommand(const std::string& cmd, const std::string& a
         else window_->Maximize();
     } else if (cmd == "win_full" && window_) {
         bool next_full = !window_->IsFullscreen();
-        if (!next_full) html_fullscreen_ = false;
-        window_->SetFullscreen(next_full);
-        updateChromeLayout();
+        if (!next_full) {
+            html_fullscreen_ = false;
+            window_fullscreen_before_html_ = false;
+        }
+        requestWindowFullscreen(next_full);
+        updateModuleSleepState();
     } else if (cmd == "win_close" && window_) {
         window_->Close();
     }
@@ -1827,13 +1917,27 @@ void BrowserWindow::onTabLoadingChanged(uint64_t tab_id, bool is_loading, bool c
 void BrowserWindow::onTabFullscreenChanged(uint64_t tab_id, bool fullscreen) {
     CEF_REQUIRE_UI_THREAD();
     if (tab_id != active_tab_id_) return;
-    html_fullscreen_ = fullscreen;
     if (fullscreen) {
+        if (!html_fullscreen_) {
+            window_fullscreen_before_html_ = (window_ && window_->IsFullscreen());
+        }
+        html_fullscreen_ = true;
         setHudVisible(false);
         find_visible_ = false;
+        if (window_fullscreen_before_html_) {
+            updateChromeLayout();
+        } else {
+            requestWindowFullscreen(true);
+        }
+    } else {
+        html_fullscreen_ = false;
+        if (window_fullscreen_before_html_) {
+            window_fullscreen_before_html_ = false;
+            updateChromeLayout();
+        } else {
+            requestWindowFullscreen(false);
+        }
     }
-    updateChromeLayout();
-    if (window_) window_->SetFullscreen(fullscreen);
     reconcileRendererPriorities();
     updateModuleSleepState();
 }
@@ -2042,9 +2146,11 @@ void BrowserWindow::onTabShortcut(explorer::engine::ShortcutAction action) {
         case A::ToggleFullscreen:
             if (window_) {
                 bool next_full = !window_->IsFullscreen();
-                if (!next_full) html_fullscreen_ = false;
-                window_->SetFullscreen(next_full);
-                updateChromeLayout();
+                if (!next_full) {
+                    html_fullscreen_ = false;
+                    window_fullscreen_before_html_ = false;
+                }
+                requestWindowFullscreen(next_full);
                 updateModuleSleepState();
             }
             break;
@@ -2069,9 +2175,17 @@ void BrowserWindow::onTabShortcut(explorer::engine::ShortcutAction action) {
             if (find_visible_) {
                 setFindBarVisible(false);
             }
-            if (html_fullscreen_ || (window_ && window_->IsFullscreen())) {
+            if (html_fullscreen_) {
                 html_fullscreen_ = false;
-                if (window_ && window_->IsFullscreen()) window_->SetFullscreen(false);
+                if (window_fullscreen_before_html_) {
+                    window_fullscreen_before_html_ = false;
+                    updateChromeLayout();
+                } else {
+                    requestWindowFullscreen(false);
+                }
+            } else if (window_ && window_->IsFullscreen()) {
+                window_fullscreen_before_html_ = false;
+                requestWindowFullscreen(false);
             }
             wakeSleepingModules(true);
             if (t && t->loading && b) {
@@ -2241,9 +2355,6 @@ void BrowserWindow::syncSystemPower() {
     }
     // Update env for any newly spawned subprocesses (sandboxed renderers cannot call prctl post-init).
     ::setenv("EXPLORER_TURBO_SLACK", power_policy_.isBatteryMode() ? "0" : "1", 1);
-    if (services_.display_ctrl) {
-        services_.display_ctrl->setEdpRefreshRateAsync(power_policy_.targetRefreshHz());
-    }
     reconcileRendererPriorities();
 }
 

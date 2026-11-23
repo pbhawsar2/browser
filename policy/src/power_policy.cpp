@@ -35,7 +35,7 @@ PowerMode PowerPolicyEngine::mode() const {
 }
 
 double PowerPolicyEngine::targetRefreshHz() const {
-    return (isBatteryMode() || cinema_60hz_) ? 60.0 : 144.0;
+    return cinema_60hz_ ? 60.0 : 144.0;
 }
 
 unsigned long PowerPolicyEngine::timerSlackNs() const {
