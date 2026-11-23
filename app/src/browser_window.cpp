@@ -66,6 +66,7 @@ constexpr int kAccelHome = 120;
 constexpr int kAccelMute = 121;
 constexpr int kAccelDownloads = 122;
 constexpr int kAccelSiteSettings = 123;
+constexpr int kAccelPrint = 124;
 constexpr int kAccelTab1 = 131;
 constexpr int kAccelTab2 = 132;
 constexpr int kAccelTab3 = 133;
@@ -157,20 +158,26 @@ private:
 
 void spawnDetachedXdgOpen(const std::string& target) {
     if (target.empty()) return;
-    const char* arg = target.c_str();
-    pid_t pid = ::fork();
-    if (pid < 0) return;
-    if (pid == 0) {
-        ::setsid();
-        pid_t grandchild = ::fork();
-        if (grandchild == 0) {
-            ::execlp("xdg-open", "xdg-open", arg, nullptr);
-            ::_exit(127);
-        }
-        ::_exit(0);
+    // Use posix_spawnp (safe in heavily multi-threaded CEF processes, zero fork() lock hazards).
+    char* argv[] = {
+        const_cast<char*>("xdg-open"),
+        const_cast<char*>(target.c_str()),
+        nullptr
+    };
+    posix_spawn_file_actions_t actions;
+    if (::posix_spawn_file_actions_init(&actions) != 0) return;
+    ::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+    ::posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    posix_spawnattr_t attr;
+    if (::posix_spawnattr_init(&attr) == 0) {
+#ifdef POSIX_SPAWN_SETSID
+        ::posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
+#endif
+        pid_t pid = -1;
+        (void)::posix_spawnp(&pid, "xdg-open", &actions, &attr, argv, environ);
+        ::posix_spawnattr_destroy(&attr);
     }
-    int status = 0;
-    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    ::posix_spawn_file_actions_destroy(&actions);
 }
 
 bool runPasswordVerifierHelper(const char* helper_path,
@@ -399,7 +406,10 @@ BrowserWindow::~BrowserWindow() {
         if (rt.client) rt.client->detachObserver();
     }
     if (services_.power_gov) services_.power_gov->shutdown();
-    if (services_.display_ctrl) services_.display_ctrl->shutdown();
+    if (services_.display_ctrl) {
+        services_.display_ctrl->restoreOriginalRefreshSync();
+        services_.display_ctrl->shutdown();
+    }
 }
 
 void BrowserWindow::show() {
@@ -482,6 +492,7 @@ void BrowserWindow::handleWindowCreated(CefRefPtr<CefWindow> window) {
     window_->SetAccelerator(kAccelMute, 'M', false, true, false, false);
     window_->SetAccelerator(kAccelDownloads, 'J', false, true, false, false);
     window_->SetAccelerator(kAccelSiteSettings, 0x2E, true, true, false, false);
+    window_->SetAccelerator(kAccelPrint, 'P', false, true, false, false);
     window_->SetAccelerator(kAccelZoomIn, 0xBB, false, true, false, false);
     window_->SetAccelerator(kAccelZoomIn, 0xBB, true, true, false, false);
     window_->SetAccelerator(kAccelZoomIn, 0x6B, false, true, false, false);
@@ -521,6 +532,13 @@ void BrowserWindow::handleWindowCreated(CefRefPtr<CefWindow> window) {
 
     // Apply initial system/user color scheme before opening tabs.
     syncColorScheme();
+
+    // Enforce session-only cookies policy on startup (clears leftovers from any prior crash).
+    if (!prefs_.save_cookies) {
+        if (auto cm = CefCookieManager::GetGlobalManager(nullptr)) {
+            cm->DeleteCookies("", "", nullptr);
+        }
+    }
 
     // Control Panel HUD (hud_view_ / hud_overlay_) is created LAZILY on first open:
     // saves 1 Chromium renderer process + ~40-50 MiB RAM + ~40ms cold startup time!
@@ -565,7 +583,11 @@ void BrowserWindow::handleWindowCreated(CefRefPtr<CefWindow> window) {
     if (services_.display_ctrl) {
         services_.display_ctrl->startMonitorsChangedWatcher([this, tok]() {
             if (tok->load()) {
-                CefPostTask(TID_UI, new GuardedUiTask(tok, [this]() { syncSystemPower(); }));
+                CefPostTask(TID_UI, new GuardedUiTask(tok, [this]() {
+                    if (power_policy_.cinema60Hz() && services_.display_ctrl && !services_.hw.tuning_disabled) {
+                        services_.display_ctrl->setEdpRefreshRateAsync(power_policy_.targetRefreshHz());
+                    }
+                }));
             }
         });
         services_.display_ctrl->startThemeChangedWatcher([this, tok](bool is_dark) {
@@ -575,6 +597,26 @@ void BrowserWindow::handleWindowCreated(CefRefPtr<CefWindow> window) {
                 }));
             }
         });
+    }
+
+    // Non-blocking first-run Brave Shield bootstrap: if only the ~50 built-in rules are present,
+    // fetch EasyList + EasyPrivacy + Peter Lowe asynchronously 5s after startup (zero cold-start cost).
+    if (services_.shield && services_.shield->isEnabled() &&
+        services_.shield->ruleCount() < 1000 &&
+        std::getenv("EXPLORER_NO_AUTO_FILTER_UPDATE") == nullptr) {
+        CefPostDelayedTask(TID_UI, new GuardedUiTask(tok, [this, tok]() {
+            if (!life_token_->load() || !services_.shield || !services_.shield->isEnabled() ||
+                services_.shield->ruleCount() >= 1000) {
+                return;
+            }
+            services_.shield->updateFilterListsAsync([this, tok](bool ok, size_t total) {
+                if (tok->load()) {
+                    CefPostTask(TID_UI, new GuardedUiTask(tok, [this, ok, total]() {
+                        onFilterUpdateFinished(ok, total);
+                    }));
+                }
+            });
+        }), 5000);
     }
 
     CefPostDelayedTask(TID_UI, new GuardedUiTask(tok, [this]() { onTelemetryTick(); }), 2000);
@@ -593,7 +635,10 @@ void BrowserWindow::handleWindowDestroyed() {
         }
     }
     if (services_.power_gov) services_.power_gov->shutdown();
-    if (services_.display_ctrl) services_.display_ctrl->shutdown();
+    if (services_.display_ctrl) {
+        services_.display_ctrl->restoreOriginalRefreshSync();
+        services_.display_ctrl->shutdown();
+    }
 
     hud_overlay_ = nullptr;
     window_ = nullptr;
@@ -606,6 +651,12 @@ bool BrowserWindow::handleCanClose() {
         flushSessionNow();
         session_flushed_on_close_ = true;
         session_dirty_ = false;
+        if (!prefs_.save_cookies) {
+            if (auto cm = CefCookieManager::GetGlobalManager(nullptr)) {
+                cm->DeleteCookies("", "", nullptr);
+                cm->FlushStore(nullptr);
+            }
+        }
     }
     closing_ = true;
 
@@ -687,6 +738,7 @@ bool BrowserWindow::handleAccelerator(int command_id) {
         case kAccelMute: onTabShortcut(A::ToggleMute); return true;
         case kAccelDownloads: onTabShortcut(A::OpenDownloads); return true;
         case kAccelSiteSettings: onTabShortcut(A::OpenSiteSettings); return true;
+        case kAccelPrint: onTabShortcut(A::Print); return true;
         case kAccelZoomIn: onTabShortcut(A::ZoomIn); return true;
         case kAccelZoomOut: onTabShortcut(A::ZoomOut); return true;
         case kAccelZoomReset: onTabShortcut(A::ZoomReset); return true;
@@ -757,6 +809,11 @@ void BrowserWindow::activateTab(uint64_t tab_id) {
         bool is_active = (t.id == tab_id);
         if (t.view) {
             t.view->SetVisible(is_active);
+            if (auto b = t.view->GetBrowser(); b && b->GetHost()) {
+                // Explicitly inform Chromium's WebContents visibility state so background tabs
+                // trigger compositor tile eviction, timer freezing, and V8 memory pressure.
+                b->GetHost()->WasHidden(!is_active);
+            }
             if (is_active) t.view->RequestFocus();
         }
     }
@@ -1139,7 +1196,18 @@ void BrowserWindow::pushChromeTelemetry() {
     if (!chrome_ready_ || !chrome_view_ || !chrome_view_->GetBrowser() || desiredChromeHeight() == 0) return;
     bool adblock_on = services_.shield ? services_.shield->isEnabled() : false;
     uint64_t blocked = services_.shield ? services_.shield->blockedCount() : 0;
-    std::string pill = power_policy_.formatPillText(last_snap_);
+    // When HUD is closed on battery, round wattage to whole watts so +-0.1W sensor jitter
+    // does not wake the top-chrome WebUI renderer & force Wayland repaints every 5 seconds.
+    explorer::hal::TelemetrySnapshot pill_snap = last_snap_;
+    if (!hud_visible_ && pill_snap.on_battery) {
+        if (pill_snap.batt_watts.has_value()) {
+            pill_snap.batt_watts = std::round(*pill_snap.batt_watts);
+        }
+        if (pill_snap.pkg_watts.has_value()) {
+            pill_snap.pkg_watts = std::round(*pill_snap.pkg_watts);
+        }
+    }
+    std::string pill = power_policy_.formatPillText(pill_snap);
     bool batt = power_policy_.isBatteryMode();
 
     std::string sig = (batt ? "1|" : "0|") + pill + (adblock_on ? "|1|" : "|0|") + std::to_string(blocked);
@@ -2017,6 +2085,17 @@ void BrowserWindow::onTabMediaStateChanged(uint64_t tab_id, bool playing) {
     }
 }
 
+void BrowserWindow::onTabFindResult(uint64_t tab_id, int count, int active_ordinal, bool /*final_update*/) {
+    CEF_REQUIRE_UI_THREAD();
+    if (tab_id != active_tab_id_ || !find_visible_ || !chrome_ready_ || !chrome_view_ ||
+        !chrome_view_->GetBrowser() || !chrome_view_->GetBrowser()->GetMainFrame()) {
+        return;
+    }
+    char js[96];
+    std::snprintf(js, sizeof(js), "window.__updateFindCount(%d,%d);", count, active_ordinal);
+    chrome_view_->GetBrowser()->GetMainFrame()->ExecuteJavaScript(js, "explorer://find-count", 0);
+}
+
 void BrowserWindow::onTabLoginSubmitted(const std::string& origin,
                                         const std::string& username,
                                         const std::string& password) {
@@ -2083,6 +2162,9 @@ void BrowserWindow::onTabShortcut(explorer::engine::ShortcutAction action) {
         case A::FindPrev:
             if (!find_visible_) setFindBarVisible(true);
             else if (b && !last_find_query_.empty()) b->GetHost()->Find(last_find_query_, false, false, true);
+            break;
+        case A::Print:
+            if (b && b->GetHost()) b->GetHost()->Print();
             break;
         case A::Reload:
             if (b) b->Reload();
@@ -2246,7 +2328,13 @@ void BrowserWindow::onTabClosed(uint64_t tab_id) {
     if (auto rit = retiring_tabs_.find(tab_id); rit != retiring_tabs_.end()) {
         if (rit->second.client) rit->second.client->detachObserver();
         retiring_tabs_.erase(rit);
-        if (closing_) checkFinishShutdown();
+        if (closing_) {
+            checkFinishShutdown();
+        } else {
+            // Compact memory AFTER the closed tab's browser/renderer teardown has actually completed.
+            auto tok = life_token_;
+            CefPostDelayedTask(TID_UI, new GuardedUiTask(tok, [this]() { trimProcessMemoryAsync(); }), 350);
+        }
         return;
     }
 
@@ -2329,6 +2417,9 @@ void BrowserWindow::syncCefContentSettingsForOrigin(const std::string& origin) {
     }
     auto ctx = CefRequestContext::GetGlobalContext();
     if (!ctx) return;
+    if (synced_cef_perms_.size() >= 256) {
+        synced_cef_perms_.clear();
+    }
     synced_cef_perms_[origin] = p;
 
     auto toVal = [](bool allow) {

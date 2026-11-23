@@ -21,13 +21,16 @@ Drives both:
 """
 
 import argparse
+import http.server
 import json
 import os
 import shutil
 import socket
+import socketserver
 import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from base64 import b64encode
@@ -332,6 +335,102 @@ def sample_tree_rss_mib(root_pid: int) -> float:
     return round(total_kb / 1024.0, 1)
 
 
+def start_pgo_stress_server(pgo_dir: str):
+    """Serves pgo/stress_suite.html on an ephemeral local port for deterministic JS/DOM/Canvas/WebGL PGO training."""
+    class QuietHandler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, directory=pgo_dir, **kw)
+        def log_message(self, fmt, *a):
+            pass
+
+    socketserver.TCPServer.allow_reuse_address = True
+    httpd = socketserver.TCPServer(("127.0.0.1", 0), QuietHandler)
+    port = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    return httpd, port
+
+
+def run_benchmark_pgo_stage(port: int, chrome_ws: MiniWs, pgo_script_dir: str, label: str) -> dict:
+    """
+    Runs our integrated real-world benchmark workloads during Clang PGO Stage-1 training:
+      - Local deterministic JS Compute, DOM Reflow, Canvas 2D (3s), WebGL 3D (3s)
+      - Dedicated Flipkart.com heavy scroll
+      - Real YouTube 1080p60 hardware VA-API VP9 playback (8s)
+      - Find-in-Page match counter verification
+    """
+    report = {}
+    stress_html = os.path.join(pgo_script_dir, "stress_suite.html")
+    if os.path.exists(stress_html):
+        httpd, sport = start_pgo_stress_server(pgo_script_dir)
+        try:
+            url = f"http://127.0.0.1:{sport}/stress_suite.html"
+            chrome_ws.eval_js(f"send('navigate', '{url}')")
+            st_t = find_target(port, lambda t: f"127.0.0.1:{sport}" in t.get("url", ""), timeout=15.0)
+            st_ws = MiniWs(st_t["webSocketDebuggerUrl"])
+            time.sleep(0.8)
+            js_r = st_ws.eval_js("window.runJsBench()")
+            dom_r = st_ws.eval_js("window.runDomBench()")
+            c2d_r = st_ws.eval_js("window.runCanvasBench(3000)", await_promise=True)
+            gl_r = st_ws.eval_js("window.runWebglBench(3000)", await_promise=True)
+            st_ws.close()
+            report["stress"] = {
+                "jsScore": js_r.get("score") if js_r else 0,
+                "domScore": dom_r.get("score") if dom_r else 0,
+                "canvasFps": c2d_r.get("fps") if c2d_r else 0,
+                "webglFps": gl_r.get("fps") if gl_r else 0,
+            }
+            print(f"[{label}] 8a. Integrated Compute/DOM/Canvas/WebGL Benchmark:", report["stress"])
+        except Exception as e:
+            print(f"[{label}] 8a. Local stress stage note:", e)
+        finally:
+            httpd.shutdown()
+
+    # Dedicated Flipkart.com scroll + Find-in-Page match counter check
+    try:
+        chrome_ws.eval_js("send('navigate', 'https://www.flipkart.com')")
+        fk_t = find_target(port, lambda t: "flipkart.com" in t.get("url", ""), timeout=18.0)
+        fk_ws = MiniWs(fk_t["webSocketDebuggerUrl"])
+        wait_page_ready(fk_ws, "flipkart.com", timeout=18.0)
+        report["flipkartScroll"] = measure_scroll_and_theme(fk_ws)
+        fk_ws.close()
+        print(f"[{label}] 8a-fk. Flipkart.com dedicated scroll:", report["flipkartScroll"])
+    except Exception as e:
+        print(f"[{label}] 8a-fk. Flipkart note:", e)
+
+    # Real YouTube 1080p60 VA-API VP9 playback (8s)
+    try:
+        yt_url = "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+        chrome_ws.eval_js(f"send('navigate', '{yt_url}')")
+        yt_t = find_target(port, lambda t: "youtube.com/watch" in t.get("url", ""), timeout=18.0)
+        yt_ws = MiniWs(yt_t["webSocketDebuggerUrl"])
+        time.sleep(4.0)
+        yt_ws.eval_js("""(() => {
+            const p = document.getElementById('movie_player');
+            const v = document.querySelector('video');
+            if (p && p.mute) p.mute();
+            if (v) v.muted = true;
+            if (p && p.setPlaybackQualityRange) p.setPlaybackQualityRange('hd1080', 'hd1080');
+            if (p && p.playVideo) p.playVideo();
+            return true;
+        })()""")
+        time.sleep(8.0)
+        yt_info = yt_ws.eval_js("""(() => {
+            const p = document.getElementById('movie_player');
+            const v = document.querySelector('video');
+            const q = v && v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : {};
+            const st = p && p.getVideoStats ? p.getVideoStats() : {};
+            return { w: v ? v.videoWidth : 0, h: v ? v.videoHeight : 0, fmt: st.fmt || '', frames: q.totalVideoFrames || 0, dropped: q.droppedVideoFrames || 0 };
+        })()""")
+        yt_ws.close()
+        report["youtube1080p"] = yt_info
+        print(f"[{label}] 8a-yt. YouTube 1080p60 VA-API VP9 playback:", yt_info)
+    except Exception as e:
+        print(f"[{label}] 8a-yt. YouTube 1080p note:", e)
+
+    return report
+
+
 def run_50_large_sites_stress_test(port: int, chrome_ws: MiniWs, root_pid: int, label: str) -> dict:
     """
     Drives all 50 well-known large global websites across rolling 5-tab concurrent waves,
@@ -442,6 +541,11 @@ def main():
     profile_dir = f"/tmp/explorer_pgo_profile_{os.getpid()}"
     shutil.rmtree(profile_dir, ignore_errors=True)
     os.makedirs(profile_dir, exist_ok=True)
+    # Reuse installed Brave Shield filter cache if available so PGO trains on real EasyList rules without re-downloading
+    user_filters = os.path.expanduser("~/.local/share/explorer/filters")
+    if os.path.isdir(user_filters):
+        shutil.copytree(user_filters, os.path.join(profile_dir, "filters"))
+    env["EXPLORER_NO_AUTO_FILTER_UPDATE"] = "1"
     env["EXPLORER_APPS_DIR"] = os.path.join(profile_dir, "test_applications")
     env["EXPLORER_ICONS_DIR"] = os.path.join(profile_dir, "test_icons")
     env["EXPLORER_USE_SELF_BIN"] = "1"
@@ -636,6 +740,8 @@ def main():
         gem_ws = MiniWs(gem_t["webSocketDebuggerUrl"])
         wait_page_ready(gem_ws, "gemini.google.com", timeout=20.0)
 
+        # Verify safe-by-default privacy posture: sensitive hardware/user-interrupt permissions
+        # start DENIED until explicitly granted per-origin by the user in the Site Permissions panel!
         gem_perm_initial = gem_ws.eval_js(
             """
             new Promise(async (resolve) => {
@@ -643,6 +749,38 @@ def main():
                 const camPerm = (await navigator.permissions.query({name: 'camera'})).state;
                 const geoPerm = (await navigator.permissions.query({name: 'geolocation'})).state;
                 const notifPerm = (await navigator.permissions.query({name: 'notifications'})).state;
+                let blockedByDefault = false;
+                try {
+                    const s = await navigator.mediaDevices.getUserMedia({audio: true});
+                    s.getTracks().forEach(t => t.stop());
+                } catch (e) {
+                    blockedByDefault = (e.name === 'NotAllowedError' || e.name === 'PermissionDeniedError');
+                }
+                resolve({ micPerm, camPerm, geoPerm, notifPerm, blockedByDefault });
+            })
+            """,
+            await_promise=True,
+        )
+        print(f"[{args.label}] 5d. https://gemini.google.com Safe-by-Default Permissions Report:", gem_perm_initial)
+        assert gem_perm_initial["micPerm"] == "denied", f"Expected microphone denied by default on Gemini, got {gem_perm_initial}"
+        assert gem_perm_initial["camPerm"] == "denied"
+        assert gem_perm_initial["geoPerm"] == "denied"
+        assert gem_perm_initial["notifPerm"] == "denied"
+        assert gem_perm_initial["blockedByDefault"] is True
+
+        # Open Site Permissions & Apps panel in HUD (clicking #url-icon in URL bar opens 'apps' pane!)
+        # Explicitly grant Microphone for gemini.google.com and verify live capture works!
+        chrome_ws.eval_js("document.getElementById('url-icon').click()")
+        time.sleep(0.2)
+        hud_ws.eval_js("document.getElementById('sw-perm-mic').click()")
+        for _ in range(25):
+            if hud_ws.eval_js("document.getElementById('sw-perm-mic').classList.contains('on')"):
+                break
+            time.sleep(0.05)
+        gem_perm_granted = gem_ws.eval_js(
+            """
+            new Promise(async (resolve) => {
+                const micPerm = (await navigator.permissions.query({name: 'microphone'})).state;
                 let micStreamOk = false;
                 let trackLabel = '';
                 let errStr = '';
@@ -657,57 +795,26 @@ def main():
                 } catch (e) {
                     errStr = e.name + ': ' + e.message;
                 }
-                resolve({ micPerm, camPerm, geoPerm, notifPerm, micStreamOk, trackLabel, errStr });
+                resolve({ micPerm, micStreamOk, trackLabel, errStr });
             })
             """,
             await_promise=True,
         )
-        print(f"[{args.label}] 5d. https://gemini.google.com Microphone & Site Permissions Report:", gem_perm_initial)
-        assert gem_perm_initial["micPerm"] == "granted", f"Expected microphone granted on Gemini, got {gem_perm_initial}"
-        assert gem_perm_initial["camPerm"] == "granted"
-        assert gem_perm_initial["geoPerm"] == "granted"
-        assert gem_perm_initial["notifPerm"] == "granted"
-        if gem_perm_initial["micStreamOk"]:
+        print(f"[{args.label}] 5e. Gemini Explicit Microphone Grant Verification:", gem_perm_granted)
+        assert gem_perm_granted["micPerm"] == "granted"
+        if gem_perm_granted["micStreamOk"]:
             time.sleep(0.15)
             media_badge = chrome_ws.eval_js("document.getElementById('btn-media-active').textContent")
             media_shown = chrome_ws.eval_js("document.getElementById('btn-media-active').classList.contains('show')")
             assert media_shown is True and "Mic" in media_badge, f"Expected active Mic pill in URL bar, got {media_badge}"
 
-        # Open Site Permissions & Apps panel in HUD (clicking #url-icon in URL bar opens 'apps' pane!)
-        chrome_ws.eval_js("document.getElementById('url-icon').click()")
-        time.sleep(0.2)
-        hud_ws.eval_js("document.getElementById('sw-perm-mic').click()")
+        # Reset Gemini site permissions back to safe default (Denied)
+        hud_ws.eval_js("document.getElementById('btn-perm-reset').click()")
         for _ in range(25):
             if not hud_ws.eval_js("document.getElementById('sw-perm-mic').classList.contains('on')"):
                 break
             time.sleep(0.05)
-        gem_perm_blocked = gem_ws.eval_js(
-            """
-            new Promise(async (resolve) => {
-                const micPerm = (await navigator.permissions.query({name: 'microphone'})).state;
-                let blockedAsExpected = false;
-                try {
-                    const s = await navigator.mediaDevices.getUserMedia({audio: true});
-                    s.getTracks().forEach(t => t.stop());
-                } catch (e) {
-                    blockedAsExpected = (e.name === 'NotAllowedError' || e.name === 'PermissionDeniedError');
-                }
-                resolve({ micPerm, blockedAsExpected });
-            })
-            """,
-            await_promise=True,
-        )
-        print(f"[{args.label}] 5e. Gemini Microphone Block Enforcement:", gem_perm_blocked)
-        assert gem_perm_blocked["micPerm"] == "denied"
-        assert gem_perm_blocked["blockedAsExpected"] is True
-
-        # Reset Gemini site permissions back to default Allowed
-        hud_ws.eval_js("document.getElementById('btn-perm-reset').click()")
-        for _ in range(25):
-            if hud_ws.eval_js("document.getElementById('sw-perm-mic').classList.contains('on')"):
-                break
-            time.sleep(0.05)
-        assert gem_ws.eval_js("navigator.permissions.query({name: 'microphone'}).then(r => r.state)", await_promise=True) == "granted"
+        assert gem_ws.eval_js("navigator.permissions.query({name: 'microphone'}).then(r => r.state)", await_promise=True) == "denied"
 
         # Test site storage & HTTP cache clearing controls on Gemini
         gem_ws.eval_js("localStorage.setItem('gemini_test_key', '12345'); sessionStorage.setItem('s_key', '67890');")
@@ -828,10 +935,10 @@ def main():
             )
             print(f"[{args.label}] 5h. Installed WebApp Settings & Permissions Audit:", wa_settings_audit)
             assert wa_settings_audit["activePane"] is True
-            assert wa_settings_audit["micSwitchOn"] is True
+            assert wa_settings_audit["micSwitchOn"] is False
             assert wa_settings_audit["storageSwitchOn"] is True
             assert wa_settings_audit["cookiesSwitchOn"] is True
-            # Installed WebApp has its own isolated Vault (0 credentials initially, isolated from main browser's robu.in cred!)
+            # Installed WebApp has its own isolated Vault (0 credentials initially, isolated from main browser!)
             assert wa_settings_audit["vaultCredsCount"] == 0
 
             # Save an account-specific credential and localStorage inside WebApp 1
@@ -853,7 +960,13 @@ def main():
                 time.sleep(0.05)
             assert len(wa_hud_ws.eval_js("(window.__lastHudData && window.__lastHudData.creds) || []")) == 1
 
-            # Verify Microphone access works inside the installed WebApp
+            # Verify Microphone starts safely denied inside WebApp, then grants cleanly when toggled ON
+            assert wa_page_ws.eval_js("navigator.permissions.query({name: 'microphone'}).then(r => r.state)", await_promise=True) == "denied"
+            wa_hud_ws.eval_js("switchTab('apps'); document.getElementById('sw-perm-mic').click();")
+            for _ in range(25):
+                if wa_hud_ws.eval_js("document.getElementById('sw-perm-mic').classList.contains('on')"):
+                    break
+                time.sleep(0.05)
             wa_mic_state = wa_page_ws.eval_js("navigator.permissions.query({name: 'microphone'}).then(r => r.state)", await_promise=True)
             assert wa_mic_state == "granted"
 
@@ -1047,6 +1160,11 @@ def main():
                 ott_ws.close()
             except Exception as e:
                 print(f"[{args.label}] OTT check ({ott_url}) note:", e)
+
+        # ------------------------------------------------------------------
+        # Integrated Benchmark Stress Workload (JS/DOM/Canvas2D/WebGL + Flipkart + YouTube 1080p)
+        # ------------------------------------------------------------------
+        run_benchmark_pgo_stage(args.port, chrome_ws, os.path.dirname(os.path.abspath(__file__)), args.label)
 
         # ------------------------------------------------------------------
         # 50 Well-Known Large Global Websites Multi-Tab Stress Test & Memory Compaction

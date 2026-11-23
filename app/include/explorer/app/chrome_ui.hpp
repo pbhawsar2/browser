@@ -364,6 +364,7 @@ inline std::string topChromeHtmlDataUrl() {
 
   <div class="find-bar" id="find-bar">
     <input id="find-input" type="text" placeholder="Find in page..." autocomplete="off">
+    <span id="find-count" style="font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums;min-width:44px;text-align:center;"></span>
     <button class="find-btn" id="find-prev" title="Previous (Shift+Enter)">
       <svg viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"/></svg>
     </button>
@@ -433,6 +434,12 @@ inline std::string topChromeHtmlDataUrl() {
 
   window.__focusOmnibar = () => { urlInput.focus(); urlInput.select(); };
   window.__focusFind = () => { findInput.focus(); findInput.select(); };
+  window.__updateFindCount = (count, ordinal) => {
+    const el = document.getElementById('find-count');
+    if (!el) return;
+    if (!findInput.value) { el.textContent = ''; return; }
+    el.textContent = count > 0 ? (ordinal + ' / ' + count) : '0 / 0';
+  };
 
   window.__updateTelemetry = (batteryMode, pillText, adblockOn, blocked) => {
     const sh = document.getElementById('btn-shield');
@@ -589,7 +596,7 @@ inline std::string powerHudHtmlDataUrl() {
     width: 100%; height: 100%; overflow: hidden;
     background: #0E1524; color: #F8FAFC;
     font-family: "Adwaita Sans", Inter, system-ui, -apple-system, sans-serif;
-    text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision; -webkit-font-smoothing: antialiased;
     border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 12px;
     display: flex; flex-direction: column;
   }

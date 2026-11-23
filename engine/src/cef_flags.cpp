@@ -51,11 +51,9 @@ void applyHardwareEngineFlags(CefRefPtr<CefCommandLine> cmd,
         "WaylandUiScale",
         "WebRTCPipeWireCapturer",
         "OverlayScrollbars",
-        "PreferCompositingToLCDText",
         "ThreadedScrollPreventRenderingStarvation",
         "WebAssemblyTiering",
         "WebAssemblyDynamicTiering",
-        "V8VmFuture",
     };
 
     const bool is_igpu_node = !hw.igpu_render_node.empty() &&
@@ -109,17 +107,19 @@ void applyHardwareEngineFlags(CefRefPtr<CefCommandLine> cmd,
     cmd->AppendSwitch("enable-font-antialiasing");
     cmd->AppendSwitchWithValue("font-render-hinting", "medium");
     cmd->AppendSwitchWithValue("autoplay-policy", "no-user-gesture-required");
-    cmd->AppendSwitchWithValue("renderer-process-limit", "8");
+    // Allow sufficient process isolation so closing tabs releases renderer processes cleanly
+    // rather than packing closed-tab V8/PartitionAlloc heaps into a surviving tab's renderer.
+    cmd->AppendSwitchWithValue("renderer-process-limit", "16");
+    // Use 4 raster threads on both AC and battery so 144 Hz scrolling finishes raster work
+    // faster (race-to-sleep) without tile-starvation jank on image-heavy feeds.
+    cmd->AppendSwitchWithValue("num-raster-threads", "4");
 
     bool turbo = !hw.on_battery || (std::getenv("EXPLORER_TURBO") != nullptr);
     // Always throttle background-tab timers so foreground tabs get peak CPU/L3 headroom on AC AND battery.
     enable_features.push_back("IntensiveWakeUpThrottling");
     if (!turbo) {
-        cmd->AppendSwitchWithValue("num-raster-threads", "2");
         enable_features.push_back("BatterySaverModeAlignWakeUps");
         enable_features.push_back("ToggleFreezingOnBatterySaverMode");
-    } else {
-        cmd->AppendSwitchWithValue("num-raster-threads", "4");
     }
 
     // 4. Disable bloat, Google ad-tracking Privacy Sandbox APIs, and software AV1 on Cezanne.
@@ -139,18 +139,11 @@ void applyHardwareEngineFlags(CefRefPtr<CefCommandLine> cmd,
         disable_features.push_back("AV1Decoder");
     }
 
-    // 5. Ryzen 7 5800H (8C/16T, 16MB L3) dual-profile V8 GC/JIT tuning:
-    //    - AC Turbo: 32MB semi-space for peak Speedometer throughput.
-    //    - Battery:  16MB semi-space (L3-resident, halves young-gen DRAM footprint & power).
+    // 5. V8 GC/JIT tuning: honor explicit EXPLORER_V8_FLAGS override when provided;
+    //    otherwise let Chromium 158 V8's adaptive young-gen sizing manage nursery RSS & L3 locality.
     const char* v8_override = std::getenv("EXPLORER_V8_FLAGS");
-    const char* v8_prof = std::getenv("EXPLORER_V8_PROFILE");
     if (v8_override && v8_override[0]) {
         cmd->AppendSwitchWithValue("js-flags", v8_override);
-    } else if (!v8_prof || std::string(v8_prof) != "stock") {
-        cmd->AppendSwitchWithValue(
-            "js-flags",
-            turbo ? "--max-semi-space-size=32 --concurrent-recompilation --parallel-scavenge"
-                  : "--max-semi-space-size=16 --concurrent-recompilation --parallel-scavenge");
     }
 
     // 6. Optional Widevine CDM auto-discovery for DRM streaming (Netflix/Prime/Hotstar).

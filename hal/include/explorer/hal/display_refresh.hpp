@@ -13,6 +13,7 @@ class IDisplayRefreshCtrl {
 public:
     virtual ~IDisplayRefreshCtrl() = default;
     virtual void setEdpRefreshRateAsync(double target_hz) = 0;
+    virtual void restoreOriginalRefreshSync() {}
     virtual void invalidateCache() = 0;
     virtual void startMonitorsChangedWatcher(std::function<void()> on_changed) = 0;
     virtual bool prefersDarkTheme() const { return true; }
@@ -27,6 +28,7 @@ public:
     ~MutterDisplayRefreshCtrl() override;
 
     void setEdpRefreshRateAsync(double target_hz) override;
+    void restoreOriginalRefreshSync() override;
     void invalidateCache() override;
     void startMonitorsChangedWatcher(std::function<void()> on_changed) override;
     bool prefersDarkTheme() const override;
@@ -39,6 +41,7 @@ private:
     std::mutex mu_;
     int desired_hz_ = -1;
     int applied_hz_ = -1;
+    double original_hz_ = -1.0;
     bool apply_in_flight_ = false;
     std::atomic<int64_t> last_self_apply_ms_{0};
     std::thread apply_thread_;

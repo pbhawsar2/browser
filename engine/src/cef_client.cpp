@@ -1,6 +1,7 @@
 #include "explorer/engine/cef_client.hpp"
 #include "explorer/policy/navigation_policy.hpp"
 
+#include "include/cef_parser.h"
 #include "include/wrapper/cef_helpers.h"
 
 #include <chrono>
@@ -11,6 +12,47 @@
 namespace explorer::engine {
 
 namespace {
+
+std::string htmlEscape(std::string_view in) {
+    std::string out;
+    out.reserve(in.size() + 16);
+    for (char c : in) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            case '\'': out += "&#39;"; break;
+            default: out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
+std::string buildErrorPageDataUrl(const std::string& heading,
+                                  const std::string& detail,
+                                  const std::string& target_url) {
+    std::string html =
+        "<!DOCTYPE html><html><head><meta charset='utf-8'><title>" + htmlEscape(heading) +
+        "</title><style>"
+        "body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;"
+        "background:#080C14;color:#F8FAFC;font-family:system-ui,-apple-system,sans-serif;}"
+        "@media(prefers-color-scheme:light){body{background:#F1F5F9;color:#0F172A;}"
+        ".card{background:#FFFFFF;border-color:#CBD5E1;}}"
+        ".card{max-width:520px;padding:28px 32px;border-radius:14px;background:#0F172A;"
+        "border:1px solid #334155;box-shadow:0 12px 32px rgba(0,0,0,0.35);}"
+        "h1{margin:0 0 10px;font-size:20px;font-weight:700;}"
+        "p{margin:0 0 10px;font-size:14px;opacity:0.85;word-break:break-word;line-height:1.5;}"
+        ".code{font-family:ui-monospace,monospace;font-size:12px;opacity:0.7;margin-bottom:18px;}"
+        "button{background:#0284C7;color:#fff;border:none;border-radius:8px;padding:9px 18px;"
+        "font-size:13.5px;font-weight:600;cursor:pointer;}"
+        "button:hover{background:#0369A1;}"
+        "</style></head><body><div class='card'><h1>" + htmlEscape(heading) + "</h1>"
+        "<p>" + htmlEscape(target_url) + "</p>"
+        "<div class='code'>" + htmlEscape(detail) + "</div>"
+        "<button onclick='location.reload()'>Reload Page</button></div></body></html>";
+    return "data:text/html;charset=utf-8;base64," + CefBase64Encode(html.data(), html.size()).ToString();
+}
 
 explorer::shield::ResourceKind mapCefResourceType(CefRequest::ResourceType rt) {
     using namespace explorer::shield;
@@ -267,6 +309,48 @@ void ExplorerCefClient::OnLoadEnd(CefRefPtr<CefBrowser> browser,
     }
 }
 
+void ExplorerCefClient::OnLoadError(CefRefPtr<CefBrowser> /*browser*/,
+                                    CefRefPtr<CefFrame> frame,
+                                    ErrorCode errorCode,
+                                    const CefString& errorText,
+                                    const CefString& failedUrl) {
+    CEF_REQUIRE_UI_THREAD();
+    if (!frame || !frame->IsMain() || errorCode == ERR_ABORTED) {
+        return;
+    }
+    std::string url = failedUrl.ToString();
+    if (url.rfind("data:", 0) == 0) return;
+    std::string detail = errorText.ToString() + " (" + std::to_string(static_cast<int>(errorCode)) + ")";
+    frame->LoadURL(buildErrorPageDataUrl("Page could not be loaded", detail, url));
+}
+
+void ExplorerCefClient::OnFindResult(CefRefPtr<CefBrowser> /*browser*/,
+                                     int /*identifier*/,
+                                     int count,
+                                     const CefRect& /*selectionRect*/,
+                                     int activeMatchOrdinal,
+                                     bool finalUpdate) {
+    CEF_REQUIRE_UI_THREAD();
+    if (observer_) {
+        observer_->onTabFindResult(tab_id_, count, activeMatchOrdinal, finalUpdate);
+    }
+}
+
+void ExplorerCefClient::OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser,
+                                                  TerminationStatus status,
+                                                  int error_code,
+                                                  const CefString& error_string) {
+    CEF_REQUIRE_UI_THREAD();
+    if (!browser || !browser->GetMainFrame()) return;
+    std::string url = browser->GetMainFrame()->GetURL().ToString();
+    std::string detail = "Renderer terminated (status=" + std::to_string(static_cast<int>(status)) +
+                         ", code=" + std::to_string(error_code) + ")";
+    if (!error_string.empty()) {
+        detail += " · " + error_string.ToString();
+    }
+    browser->GetMainFrame()->LoadURL(buildErrorPageDataUrl("Tab crashed or ran out of memory", detail, url));
+}
+
 bool ExplorerCefClient::OnRequestMediaAccessPermission(
     CefRefPtr<CefBrowser> /*browser*/,
     CefRefPtr<CefFrame> /*frame*/,
@@ -445,63 +529,17 @@ bool ExplorerCefClient::OnPreKeyEvent(CefRefPtr<CefBrowser> /*browser*/,
     const bool ctrl = (event.modifiers & EVENTFLAG_CONTROL_DOWN) != 0;
     const bool shift = (event.modifiers & EVENTFLAG_SHIFT_DOWN) != 0;
     const bool alt = (event.modifiers & EVENTFLAG_ALT_DOWN) != 0;
-    const int vk = event.windows_key_code;
-
-    auto dispatch = [&](ShortcutAction act) {
-        if (is_keyboard_shortcut) *is_keyboard_shortcut = true;
-        observer_->onTabShortcut(act);
-        return true;
-    };
-
-    if (ctrl && !alt) {
-        if (vk == 'T') return dispatch(shift ? ShortcutAction::ReopenClosedTab : ShortcutAction::NewTab);
-        if (vk == 'N' && !shift) return dispatch(ShortcutAction::NewTab);
-        if (vk == 'W' || vk == 0x73) return dispatch(ShortcutAction::CloseTab);                      // Ctrl+W / Ctrl+F4
-        if (vk == 'L') return dispatch(ShortcutAction::FocusOmnibar);
-        if (vk == 'F' && !shift) return dispatch(ShortcutAction::FindInPage);
-        if (vk == 'G') return dispatch(shift ? ShortcutAction::FindPrev : ShortcutAction::FindNext);
-        if (vk == 'J' && !shift) return dispatch(ShortcutAction::OpenDownloads);
-        if (vk == 'M' && !shift) return dispatch(ShortcutAction::ToggleMute);
-        if ((vk == 0x2E || vk == 0x08) && shift) return dispatch(ShortcutAction::OpenSiteSettings);  // Ctrl+Shift+Del
-        if (vk == 'Q') return dispatch(ShortcutAction::QuitApp);
-        if (vk == 'R' || vk == 0x74) return dispatch(shift ? ShortcutAction::HardReload : ShortcutAction::Reload);
-        if (vk == 'I' && shift) return dispatch(ShortcutAction::ToggleDevTools);
-        if (vk == 0x09) return dispatch(shift ? ShortcutAction::PrevTab : ShortcutAction::NextTab);  // Ctrl+Tab
-        if (vk == 0x21) return dispatch(ShortcutAction::PrevTab);                                    // Ctrl+PageUp
-        if (vk == 0x22) return dispatch(ShortcutAction::NextTab);                                    // Ctrl+PageDown
-        if (vk == 0xBB || vk == 0x6B) return dispatch(ShortcutAction::ZoomIn);                       // + / =
-        if (vk == 0xBD || vk == 0x6D) return dispatch(ShortcutAction::ZoomOut);                      // -
-        if (vk == '0' || vk == 0x60) return dispatch(ShortcutAction::ZoomReset);
-        if (!shift) {
-            if (vk == '1' || vk == 0x61) return dispatch(ShortcutAction::SelectTab1);
-            if (vk == '2' || vk == 0x62) return dispatch(ShortcutAction::SelectTab2);
-            if (vk == '3' || vk == 0x63) return dispatch(ShortcutAction::SelectTab3);
-            if (vk == '4' || vk == 0x64) return dispatch(ShortcutAction::SelectTab4);
-            if (vk == '5' || vk == 0x65) return dispatch(ShortcutAction::SelectTab5);
-            if (vk == '6' || vk == 0x66) return dispatch(ShortcutAction::SelectTab6);
-            if (vk == '7' || vk == 0x67) return dispatch(ShortcutAction::SelectTab7);
-            if (vk == '8' || vk == 0x68) return dispatch(ShortcutAction::SelectTab8);
-            if (vk == '9' || vk == 0x69) return dispatch(ShortcutAction::SelectLastTab);
-        }
+    auto act = mapKeyEventToShortcut(event.windows_key_code, ctrl, shift, alt, true, true);
+    if (!act.has_value()) {
+        return false;
     }
-    if (alt && !ctrl) {
-        if (vk == 'D') return dispatch(ShortcutAction::FocusOmnibar);
-        if (vk == 0x25) return dispatch(ShortcutAction::GoBack);     // Alt+Left
-        if (vk == 0x27) return dispatch(ShortcutAction::GoForward);  // Alt+Right
-        if (vk == 0x24) return dispatch(ShortcutAction::GoHome);     // Alt+Home
+    if (*act == ShortcutAction::Escape) {
+        observer_->onTabShortcut(*act);
+        return false;  // Let web page also receive Escape
     }
-    if (!ctrl && !alt) {
-        if (vk == 0x72) return dispatch(shift ? ShortcutAction::FindPrev : ShortcutAction::FindNext);  // F3 / Shift+F3
-        if (vk == 0x74) return dispatch(shift ? ShortcutAction::HardReload : ShortcutAction::Reload);  // F5 / Shift+F5
-        if (vk == 0x75) return dispatch(ShortcutAction::FocusOmnibar);                                 // F6
-        if (vk == 0x7A) return dispatch(ShortcutAction::ToggleFullscreen);                             // F11
-        if (vk == 0x7B) return dispatch(ShortcutAction::ToggleDevTools);                               // F12
-        if (vk == 0x1B) {
-            observer_->onTabShortcut(ShortcutAction::Escape);
-            return false;  // Let web page also receive Escape
-        }
-    }
-    return false;
+    if (is_keyboard_shortcut) *is_keyboard_shortcut = true;
+    observer_->onTabShortcut(*act);
+    return true;
 }
 
 }  // namespace explorer::engine

@@ -48,8 +48,9 @@ int64_t monotonicNowMs() {
     return static_cast<int64_t>(ts.tv_sec) * 1000LL + static_cast<int64_t>(ts.tv_nsec) / 1'000'000LL;
 }
 
-bool applyEdpRefreshSync(double target_hz, bool* did_apply_out) {
+bool applyEdpRefreshSync(double target_hz, bool* did_apply_out, double* prev_hz_out = nullptr) {
     if (did_apply_out) *did_apply_out = false;
+    if (prev_hz_out) *prev_hz_out = -1.0;
     sd_bus* bus = nullptr;
     if (sd_bus_open_user(&bus) < 0 || !bus) return false;
 
@@ -170,6 +171,9 @@ bool applyEdpRefreshSync(double target_hz, bool* did_apply_out) {
                 cur_w = m.w;
                 cur_h = m.h;
                 current_mode_by_conn[pm.connector] = m.id;
+                if (pm.connector.rfind("eDP", 0) == 0 && prev_hz_out && *prev_hz_out <= 0.0) {
+                    *prev_hz_out = m.hz;
+                }
                 if (pm.connector.rfind("eDP", 0) == 0 && std::abs(m.hz - target_hz) < 2.0) {
                     sd_bus_unref(bus);
                     return true;  // Already at target Hz
@@ -403,11 +407,15 @@ void MutterDisplayRefreshCtrl::setEdpRefreshRateAsync(double target_hz) {
                 int target = desired_hz_;
                 lock.unlock();
                 bool did_apply = false;
-                bool ok = applyEdpRefreshSync(static_cast<double>(target), &did_apply);
+                double prev_hz = -1.0;
+                bool ok = applyEdpRefreshSync(static_cast<double>(target), &did_apply, &prev_hz);
                 if (did_apply) {
                     last_self_apply_ms_.store(monotonicNowMs(), std::memory_order_relaxed);
                 }
                 lock.lock();
+                if (did_apply && original_hz_ <= 0.0 && prev_hz > 0.0) {
+                    original_hz_ = prev_hz;
+                }
                 if (ok) {
                     applied_hz_ = target;
                 } else {
@@ -419,6 +427,26 @@ void MutterDisplayRefreshCtrl::setEdpRefreshRateAsync(double target_hz) {
     }
     if (prev_worker.joinable()) {
         prev_worker.join();
+    }
+}
+
+void MutterDisplayRefreshCtrl::restoreOriginalRefreshSync() {
+    if (isTuningDisabled() || std::getenv("EXPLORER_NO_REFRESH_SWITCH") != nullptr) {
+        return;
+    }
+    double restore_hz = -1.0;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (original_hz_ > 0.0 && applied_hz_ > 0 && std::abs(original_hz_ - static_cast<double>(applied_hz_)) >= 2.0) {
+            restore_hz = original_hz_;
+        }
+        original_hz_ = -1.0;
+        applied_hz_ = -1;
+        desired_hz_ = -1;
+    }
+    if (restore_hz > 0.0) {
+        bool did_apply = false;
+        (void)applyEdpRefreshSync(restore_hz, &did_apply, nullptr);
     }
 }
 

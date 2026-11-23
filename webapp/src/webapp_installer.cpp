@@ -394,28 +394,26 @@ bool LinuxWebAppInstaller::uninstall(const std::string& app_id) const {
 
 void LinuxWebAppInstaller::launch(const InstalledWebApp& app) const {
     if (!isValidAppId(app.app_id) || !isValidHttpUrl(app.url)) return;
-    // Pre-allocate strings BEFORE fork() so the child performs only async-signal-safe syscalls,
-    // and double-fork + waitpid so the launched WebApp never leaves a zombie process.
+    // Use posix_spawn (safe in heavily multi-threaded CEF processes, zero fork() lock hazards)
+    // with POSIX_SPAWN_SETSID so the launched standalone WebApp runs in its own session.
     std::string bin_str = browser_bin_.string();
     std::string app_arg = "--app=" + app.url;
     std::string id_arg = "--app-id=" + app.app_id;
-    const char* bin = bin_str.c_str();
-    const char* arg1 = app_arg.c_str();
-    const char* arg2 = id_arg.c_str();
+    char* argv[] = {
+        const_cast<char*>(bin_str.c_str()),
+        const_cast<char*>(app_arg.c_str()),
+        const_cast<char*>(id_arg.c_str()),
+        nullptr
+    };
 
-    pid_t pid = ::fork();
-    if (pid < 0) return;
-    if (pid == 0) {
-        ::setsid();
-        pid_t grandchild = ::fork();
-        if (grandchild == 0) {
-            ::execl(bin, bin, arg1, arg2, nullptr);
-            ::_exit(127);
-        }
-        ::_exit(0);
-    }
-    int status = 0;
-    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    posix_spawnattr_t attr;
+    if (::posix_spawnattr_init(&attr) != 0) return;
+#ifdef POSIX_SPAWN_SETSID
+    ::posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
+#endif
+    pid_t pid = -1;
+    (void)::posix_spawn(&pid, bin_str.c_str(), nullptr, &attr, argv, environ);
+    ::posix_spawnattr_destroy(&attr);
 }
 
 }  // namespace explorer::webapp

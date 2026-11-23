@@ -77,6 +77,7 @@ public:
     void onTabDownloadUpdated(const explorer::engine::DownloadRecord& record) override;
     void onTabScrollRevealTopBar(uint64_t tab_id, bool reveal) override;
     void onTabMediaStateChanged(uint64_t tab_id, bool playing) override;
+    void onTabFindResult(uint64_t tab_id, int count, int active_ordinal, bool final_update) override;
     void onTabLoginSubmitted(const std::string& origin,
                              const std::string& username,
                              const std::string& password) override;

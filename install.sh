@@ -82,17 +82,21 @@ fi
 echo "Building Brave adblock-rust engine..."
 cargo build --release --manifest-path "$SCRIPT_DIR/shield-brave/Cargo.toml"
 
+CLANG_CC="$(command -v clang)"
+CLANG_CXX="$(command -v clang++)"
+
 # 3. Profile-Guided Optimization (PGO) Stage 1 training (if requested or profile missing)
 if [[ "$USE_PGO" -eq 1 ]] && command -v llvm-profdata >/dev/null 2>&1; then
     if [[ "$TRAIN_PGO" -eq 1 || ! -f "$PGO_PROFDATA" ]]; then
         echo "=== Explorer PGO Stage 1: Building Instrumented Binary (-fprofile-generate) ==="
         mkdir -p "$PGO_DIR" "$PGO_RAW_DIR"
         cmake -S "$SCRIPT_DIR" -B "$BUILD_DIR" -G Ninja \
-            -DCMAKE_C_COMPILER=clang \
-            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_COMPILER="$CLANG_CC" \
+            -DCMAKE_CXX_COMPILER="$CLANG_CXX" \
             -DCMAKE_BUILD_TYPE=Release \
             -DCEF_ROOT="$CEF_DIR" \
             -DEXPLORER_PGO_GENERATE=ON \
+            -DEXPLORER_PGO_USE="" \
             -DEXPLORER_PGO_DIR="$PGO_RAW_DIR"
 
         cmake --build "$BUILD_DIR" -j"$(nproc)"
@@ -125,8 +129,8 @@ else
 fi
 
 cmake -S "$SCRIPT_DIR" -B "$BUILD_DIR" -G Ninja \
-    -DCMAKE_C_COMPILER=clang \
-    -DCMAKE_CXX_COMPILER=clang++ \
+    -DCMAKE_C_COMPILER="$CLANG_CC" \
+    -DCMAKE_CXX_COMPILER="$CLANG_CXX" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCEF_ROOT="$CEF_DIR" \
     "${CMAKE_PGO_ARGS[@]}"

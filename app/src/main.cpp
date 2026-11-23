@@ -366,13 +366,21 @@ public:
         }
 
         // 3. Hardware AV1 gatekeeper (forces VCN VP9 on Cezanne instead of CPU dav1d).
+        //    Skip non-network subframes (about:blank, data:, chrome-extension:) to avoid idle iframe JS overhead.
         if (services_.hw.tuning_disabled || !media_policy_.shouldDisableSoftwareAv1()) {
             return;
+        }
+        if (!frame->IsMain()) {
+            std::string f_url = frame->GetURL().ToString();
+            if (f_url.rfind("https://", 0) != 0 && f_url.rfind("http://", 0) != 0) {
+                return;
+            }
         }
         static const char* kAv1GatekeeperJs = R"JS((() => {
             if (window.__explorerAv1Gated) return;
             window.__explorerAv1Gated = true;
-            const isAv1 = (m) => !!m && (String(m).toLowerCase().includes('av01') || String(m).toLowerCase().includes('av1'));
+            const av1Re = /(?:^|[\s,;="'])av(?:01|1)(?:$|[\s,;="'.])/i;
+            const isAv1 = (m) => !!m && av1Re.test(String(m));
             if (window.MediaSource && typeof MediaSource.isTypeSupported === 'function') {
                 const orig = MediaSource.isTypeSupported.bind(MediaSource);
                 MediaSource.isTypeSupported = (m) => isAv1(m) ? false : orig(m);
@@ -575,6 +583,7 @@ int main(int argc, char* argv[]) {
     CefSettings settings;
     // Enable Chromium's full multi-process user-namespace + seccomp-bpf sandbox by default!
     settings.no_sandbox = (std::getenv("EXPLORER_NO_SANDBOX") != nullptr);
+    settings.persist_session_cookies = 0;
     settings.remote_debugging_port = remote_debug_port;
     settings.log_severity = LOGSEVERITY_WARNING;
     CefString(&settings.root_cache_path).FromString(launch_cfg.profile_dir.string());

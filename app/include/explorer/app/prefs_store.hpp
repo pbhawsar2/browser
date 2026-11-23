@@ -102,15 +102,17 @@ private:
 };
 
 struct SitePermissions {
-    bool microphone = true;
-    bool camera = true;
-    bool location = true;
-    bool notifications = true;
-    bool clipboard = true;
-    bool screen_capture = true;
+    // Safe-by-default privacy posture: sensitive hardware/user-interrupt permissions
+    // require explicit per-origin user opt-in via the lock-icon Site Permissions panel.
+    bool microphone = false;
+    bool camera = false;
+    bool location = false;
+    bool notifications = false;
+    bool clipboard = false;
+    bool screen_capture = false;
     bool storage = true;
     bool sound = true;
-    bool popups = true;
+    bool popups = false;
 
     bool operator==(const SitePermissions& o) const {
         return microphone == o.microphone &&

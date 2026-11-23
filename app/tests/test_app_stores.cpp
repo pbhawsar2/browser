@@ -46,37 +46,38 @@ int main() {
     auto prefs_perms = fs::status(tmp_dir / "prefs.json", ec).permissions();
     CHECK((prefs_perms & fs::perms::others_all) == fs::perms::none);
 
-    // 1b. SitePermissionsStore per-origin & global permissions roundtrip + 0600 security
+    // 1b. SitePermissionsStore per-origin & global safe-by-default permissions roundtrip + 0600 security
     {
         SitePermissionsStore pstore(tmp_dir / "permissions.json");
         SitePermissions gdef = pstore.getForOrigin("https://gemini.google.com");
-        CHECK(gdef.microphone == true);
-        CHECK(gdef.camera == true);
-        CHECK(gdef.location == true);
-        CHECK(gdef.notifications == true);
-        CHECK(gdef.clipboard == true);
-        CHECK(gdef.screen_capture == true);
+        CHECK(gdef.microphone == false);
+        CHECK(gdef.camera == false);
+        CHECK(gdef.location == false);
+        CHECK(gdef.notifications == false);
+        CHECK(gdef.clipboard == false);
+        CHECK(gdef.screen_capture == false);
         CHECK(gdef.storage == true);
         CHECK(gdef.sound == true);
-        CHECK(gdef.popups == true);
+        CHECK(gdef.popups == false);
 
-        CHECK(pstore.togglePermission("https://gemini.google.com", "microphone") == false);
-        CHECK(pstore.togglePermission("https://gemini.google.com", "camera") == false);
-        CHECK(pstore.togglePermission("https://gemini.google.com", "location") == false);
+        CHECK(pstore.togglePermission("https://gemini.google.com", "microphone") == true);
+        CHECK(pstore.togglePermission("https://gemini.google.com", "camera") == true);
+        CHECK(pstore.togglePermission("https://gemini.google.com", "location") == true);
         CHECK(pstore.togglePermission("https://gemini.google.com", "sound") == false);
 
         SitePermissions gemini_p = pstore.getForOrigin("https://gemini.google.com");
-        CHECK(gemini_p.microphone == false);
-        CHECK(gemini_p.camera == false);
-        CHECK(gemini_p.location == false);
+        CHECK(gemini_p.microphone == true);
+        CHECK(gemini_p.camera == true);
+        CHECK(gemini_p.location == true);
         CHECK(gemini_p.sound == false);
-        CHECK(gemini_p.notifications == true);
+        CHECK(gemini_p.notifications == false);
         CHECK(gemini_p.storage == true);
 
-        // Other origins remain unaffected
+        // Other origins remain safely denied by default
         SitePermissions other_p = pstore.getForOrigin("https://meet.google.com");
-        CHECK(other_p.microphone == true);
-        CHECK(other_p.camera == true);
+        CHECK(other_p.microphone == false);
+        CHECK(other_p.camera == false);
+        CHECK(other_p.sound == true);
     }
     {
         // Reload from disk and verify persistence + resetForOrigin
@@ -86,16 +87,16 @@ int main() {
         CHECK((perm_file_perms & fs::perms::group_all) == fs::perms::none);
 
         SitePermissions gemini_p = pstore2.getForOrigin("https://gemini.google.com");
-        CHECK(gemini_p.microphone == false);
-        CHECK(gemini_p.camera == false);
-        CHECK(gemini_p.location == false);
+        CHECK(gemini_p.microphone == true);
+        CHECK(gemini_p.camera == true);
+        CHECK(gemini_p.location == true);
         CHECK(gemini_p.sound == false);
 
         pstore2.resetForOrigin("https://gemini.google.com");
         SitePermissions reset_p = pstore2.getForOrigin("https://gemini.google.com");
-        CHECK(reset_p.microphone == true);
-        CHECK(reset_p.camera == true);
-        CHECK(reset_p.location == true);
+        CHECK(reset_p.microphone == false);
+        CHECK(reset_p.camera == false);
+        CHECK(reset_p.location == false);
         CHECK(reset_p.sound == true);
     }
 

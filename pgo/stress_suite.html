@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Browser Compute &amp; Graphics Stress Benchmark Suite</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #0d1117;
+    color: #e6edf3;
+    font-family: system-ui, -apple-system, sans-serif;
+    padding: 12px;
+    overflow: hidden;
+  }
+  #status { font-size: 14px; margin-bottom: 8px; color: #58a6ff; }
+  #stage { position: relative; width: 1200px; height: 680px; background: #161b22; border: 1px solid #30363d; overflow: hidden; }
+  canvas { position: absolute; top: 0; left: 0; width: 1200px; height: 680px; display: none; }
+  #dom-root { position: absolute; inset: 0; overflow: auto; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 2px; padding: 4px; }
+  .dcard { width: 58px; height: 22px; font-size: 10px; padding: 2px 4px; border-radius: 3px; background: #21262d; border: 1px solid #30363d; color: #c9d1d9; }
+  .dcard.hi { background: #1f6feb; color: #fff; transform: translateY(-1px); }
+</style>
+</head>
+<body>
+<div id="status">Ready for Browser Stress Benchmark</div>
+<div id="stage">
+  <canvas id="c2d" width="1200" height="680"></canvas>
+  <canvas id="cgl" width="1200" height="680"></canvas>
+  <div id="dom-root"></div>
+</div>
+<script>
+const statusEl = document.getElementById('status');
+
+// 1. JavaScript CPU Compute Benchmark (Deterministic)
+window.runJsBench = function() {
+  statusEl.textContent = 'Running JS Compute Benchmark...';
+
+  // 1a. Sieve of Eratosthenes (N=2,000,000 x 5)
+  const tSieve0 = performance.now();
+  let primeCount = 0;
+  const N = 2000000;
+  for (let rep = 0; rep < 5; rep++) {
+    const arr = new Uint8Array(N + 1);
+    let cnt = 0;
+    for (let i = 2; i * i <= N; i++) {
+      if (!arr[i]) {
+        for (let j = i * i; j <= N; j += i) arr[j] = 1;
+      }
+    }
+    for (let i = 2; i <= N; i++) if (!arr[i]) cnt++;
+    primeCount = cnt;
+  }
+  const sieveMs = performance.now() - tSieve0;
+
+  // 1b. Object Array Sort & Reduce (150,000 items x 3)
+  const tSort0 = performance.now();
+  let sortCheck = 0;
+  for (let rep = 0; rep < 3; rep++) {
+    const items = new Array(150000);
+    let seed = 1337 + rep;
+    for (let i = 0; i < items.length; i++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      items[i] = { k: seed, v: (seed & 1023) * 0.5, id: i };
+    }
+    items.sort((a, b) => a.k - b.k);
+    sortCheck += items[75000].k;
+  }
+  const sortMs = performance.now() - tSort0;
+
+  // 1c. Deep JSON Serialize / Deserialize (15,000 objects x 10)
+  const tJson0 = performance.now();
+  const payload = {
+    meta: { version: 2, ts: 1700000000, tags: ['perf', 'battery', 'browser', 'bench'] },
+    records: Array.from({ length: 15000 }, (_, i) => ({
+      id: i,
+      name: 'product_item_' + i,
+      price: (i % 999) + 0.99,
+      active: (i & 1) === 0,
+      attrs: { rating: (i % 50) / 10, stock: i % 250, sku: 'SKU-' + (100000 + i) }
+    }))
+  };
+  let jsonLen = 0;
+  for (let rep = 0; rep < 10; rep++) {
+    const s = JSON.stringify(payload);
+    const parsed = JSON.parse(s);
+    jsonLen = parsed.records.length;
+  }
+  const jsonMs = performance.now() - tJson0;
+
+  // 1d. Bitwise Crypto / Hash Mix Loop (8,000,000 iterations)
+  const tHash0 = performance.now();
+  let h1 = 0xdeadbeef | 0, h2 = 0x41c6ce57 | 0;
+  for (let i = 0; i < 8000000; i++) {
+    h1 = Math.imul(h1 ^ i, 2654435761);
+    h2 = Math.imul(h2 ^ (i + 17), 1597334677);
+    h1 = ((h1 << 13) | (h1 >>> 19)) ^ h2;
+    h2 = ((h2 << 17) | (h2 >>> 15)) ^ h1;
+  }
+  const hashMs = performance.now() - tHash0;
+
+  const totalMs = sieveMs + sortMs + jsonMs + hashMs;
+  const score = Math.round((1000000.0 / Math.max(1, totalMs)) * 10) / 10;
+  statusEl.textContent = 'JS Benchmark Done: ' + score;
+  return {
+    sieveMs: Number(sieveMs.toFixed(1)),
+    sortMs: Number(sortMs.toFixed(1)),
+    jsonMs: Number(jsonMs.toFixed(1)),
+    hashMs: Number(hashMs.toFixed(1)),
+    totalMs: Number(totalMs.toFixed(1)),
+    score: score,
+    checksum: (primeCount ^ jsonLen ^ (h1 & 0xffff) ^ (sortCheck & 0xffff)) >>> 0
+  };
+};
+
+// 2. DOM Creation, Mutation, Style & Layout Stress Benchmark
+window.runDomBench = function() {
+  statusEl.textContent = 'Running DOM & Layout Stress Benchmark...';
+  const root = document.getElementById('dom-root');
+  root.innerHTML = '';
+  const t0 = performance.now();
+
+  // Create 8,000 nodes in 4 waves with forced layout reads
+  let layoutSum = 0;
+  const nodes = [];
+  for (let w = 0; w < 4; w++) {
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < 2000; i++) {
+      const idx = w * 2000 + i;
+      const el = document.createElement('div');
+      el.className = (idx % 3 === 0) ? 'dcard hi' : 'dcard';
+      el.dataset.idx = String(idx);
+      el.textContent = '#' + idx;
+      frag.appendChild(el);
+      nodes.push(el);
+    }
+    root.appendChild(frag);
+    layoutSum += root.scrollHeight;
+  }
+
+  // Style & class mutations + forced reflow passes (15 passes)
+  for (let p = 0; p < 15; p++) {
+    for (let i = p; i < nodes.length; i += 7) {
+      nodes[i].classList.toggle('hi');
+      nodes[i].textContent = 'P' + p + '-' + i;
+    }
+    layoutSum += root.offsetHeight + nodes[p * 100].offsetTop;
+  }
+
+  // Selector queries
+  let qCount = 0;
+  for (let q = 0; q < 20; q++) {
+    qCount += root.querySelectorAll('.dcard.hi').length;
+  }
+
+  // Teardown
+  root.innerHTML = '';
+  const totalMs = performance.now() - t0;
+  const score = Math.round((500000.0 / Math.max(1, totalMs)) * 10) / 10;
+  statusEl.textContent = 'DOM Benchmark Done: ' + score;
+  return {
+    totalMs: Number(totalMs.toFixed(1)),
+    score: score,
+    layoutSum: layoutSum,
+    qCount: qCount
+  };
+};
+
+// 3. Canvas 2D Particle + Gradient Rendering Stress (durationMs)
+window.runCanvasBench = function(durationMs) {
+  durationMs = durationMs || 8000;
+  statusEl.textContent = 'Running Canvas 2D Stress Benchmark...';
+  const canvas = document.getElementById('c2d');
+  const glCanvas = document.getElementById('cgl');
+  glCanvas.style.display = 'none';
+  canvas.style.display = 'block';
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const COUNT = 1000;
+  const pts = [];
+  let seed = 42;
+  const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  for (let i = 0; i < COUNT; i++) {
+    pts.push({
+      x: rand() * W, y: rand() * H,
+      vx: (rand() - 0.5) * 6, vy: (rand() - 0.5) * 6,
+      r: 3 + rand() * 8,
+      hue: Math.floor(rand() * 360)
+    });
+  }
+
+  return new Promise((resolve) => {
+    const frameTimes = [];
+    const start = performance.now();
+    let last = start;
+    let frames = 0;
+    function step(now) {
+      if (frames > 0) frameTimes.push(now - last);
+      last = now;
+      frames++;
+
+      // Background gradient
+      const bg = ctx.createLinearGradient(0, 0, W, H);
+      bg.addColorStop(0, '#0b1020');
+      bg.addColorStop(1, '#1a1033');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, W, H);
+
+      // Draw particles and connecting lines
+      ctx.lineWidth = 1;
+      for (let i = 0; i < COUNT; i++) {
+        const p = pts[i];
+        p.x += p.vx; p.y += p.vy;
+        if (p.x < 0 || p.x > W) p.vx = -p.vx;
+        if (p.y < 0 || p.y > H) p.vy = -p.vy;
+        ctx.fillStyle = 'hsla(' + ((p.hue + frames) % 360) + ',85%,60%,0.75)';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, 6.28318);
+        ctx.fill();
+        if (i > 0 && (i & 7) === 0) {
+          const q = pts[i - 1];
+          ctx.strokeStyle = 'rgba(120,180,255,0.22)';
+          ctx.beginPath();
+          ctx.moveTo(p.x, p.y);
+          ctx.lineTo(q.x, q.y);
+          ctx.stroke();
+        }
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '16px monospace';
+      ctx.fillText('Canvas2D Stress | Particles: ' + COUNT + ' | Frame: ' + frames, 16, 28);
+
+      if (now - start < durationMs) {
+        requestAnimationFrame(step);
+      } else {
+        canvas.style.display = 'none';
+        const elapsed = now - start;
+        const sorted = [...frameTimes].sort((a, b) => a - b);
+        const avgMs = frameTimes.reduce((a, b) => a + b, 0) / Math.max(1, frameTimes.length);
+        const p95Ms = sorted[Math.floor(sorted.length * 0.95)] || avgMs;
+        const p99Ms = sorted[Math.floor(sorted.length * 0.99)] || avgMs;
+        const jank = frameTimes.filter(t => t > 20.0).length;
+        const fps = (frames * 1000.0) / Math.max(1, elapsed);
+        statusEl.textContent = 'Canvas 2D Done: ' + fps.toFixed(1) + ' FPS';
+        resolve({
+          frames: frames,
+          elapsedMs: Number(elapsed.toFixed(1)),
+          fps: Number(fps.toFixed(2)),
+          avgFrameMs: Number(avgMs.toFixed(2)),
+          p95FrameMs: Number(p95Ms.toFixed(2)),
+          p99FrameMs: Number(p99Ms.toFixed(2)),
+          jankFramesOver20ms: jank
+        });
+      }
+    }
+    requestAnimationFrame(step);
+  });
+};
+
+// 4. WebGL 3D Shader & Geometry Stress Benchmark (durationMs)
+window.runWebglBench = function(durationMs) {
+  durationMs = durationMs || 8000;
+  statusEl.textContent = 'Running WebGL 3D Shader Stress Benchmark...';
+  const canvas = document.getElementById('cgl');
+  const c2d = document.getElementById('c2d');
+  c2d.style.display = 'none';
+  canvas.style.display = 'block';
+  const gl = canvas.getContext('webgl', { antialias: true, powerPreference: 'default' });
+  if (!gl) {
+    canvas.style.display = 'none';
+    return Promise.resolve({ supported: false, error: 'WebGL unavailable' });
+  }
+  let renderer = 'unknown', vendor = 'unknown';
+  try {
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    if (dbg) {
+      renderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || 'unknown';
+      vendor = gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) || 'unknown';
+    } else {
+      renderer = gl.getParameter(gl.RENDERER) || 'unknown';
+      vendor = gl.getParameter(gl.VENDOR) || 'unknown';
+    }
+  } catch (e) {}
+
+  const vsSrc = `
+    attribute vec3 aPos;
+    attribute vec3 aColor;
+    uniform float uTime;
+    varying vec3 vColor;
+    void main() {
+      float a = uTime * 0.9;
+      float b = uTime * 0.6;
+      float ca = cos(a), sa = sin(a);
+      float cb = cos(b), sb = sin(b);
+      vec3 p = aPos;
+      p.z += 0.14 * sin(p.x * 6.0 + uTime * 3.0) * cos(p.y * 6.0 - uTime * 2.5);
+      // Rotate Y then X
+      vec3 r1 = vec3(p.x * ca - p.z * sa, p.y, p.x * sa + p.z * ca);
+      vec3 r2 = vec3(r1.x, r1.y * cb - r1.z * sb, r1.y * sb + r1.z * cb);
+      float z = r2.z + 2.4;
+      gl_Position = vec4(r2.x * 1.15 / z, r2.y * 1.9 / z, r2.z * 0.25, 1.0);
+      gl_PointSize = 2.5;
+      vColor = aColor * (0.65 + 0.35 * sin(uTime + p.x * 4.0));
+    }
+  `;
+  const fsSrc = `
+    precision mediump float;
+    varying vec3 vColor;
+    uniform float uTime;
+    void main() {
+      vec3 c = vColor;
+      // Add modest ALU work per fragment
+      for (int i = 0; i < 6; i++) {
+        c = abs(sin(c * 1.5 + float(i) * 0.3 + uTime * 0.2));
+      }
+      gl_FragColor = vec4(mix(vColor, c, 0.35), 1.0);
+    }
+  `;
+  function compile(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    return s;
+  }
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+
+  // Build 120x120 triangle mesh (28,800 triangles = 86,400 vertices)
+  const GRID = 120;
+  const verts = [];
+  const cols = [];
+  for (let y = 0; y < GRID; y++) {
+    for (let x = 0; x < GRID; x++) {
+      const x0 = (x / GRID) * 2 - 1, x1 = ((x + 1) / GRID) * 2 - 1;
+      const y0 = (y / GRID) * 2 - 1, y1 = ((y + 1) / GRID) * 2 - 1;
+      const tris = [
+        [x0, y0, 0], [x1, y0, 0], [x0, y1, 0],
+        [x1, y0, 0], [x1, y1, 0], [x0, y1, 0]
+      ];
+      for (const v of tris) {
+        verts.push(v[0], v[1], v[2]);
+        cols.push((v[0] + 1) * 0.5, (v[1] + 1) * 0.5, 0.85);
+      }
+    }
+  }
+  const vbuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+  const aPos = gl.getAttribLocation(prog, 'aPos');
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+
+  const cbuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, cbuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(cols), gl.STATIC_DRAW);
+  const aCol = gl.getAttribLocation(prog, 'aColor');
+  gl.enableVertexAttribArray(aCol);
+  gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 0, 0);
+
+  const uTime = gl.getUniformLocation(prog, 'uTime');
+  const vertCount = verts.length / 3;
+  gl.enable(gl.DEPTH_TEST);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+
+  return new Promise((resolve) => {
+    const frameTimes = [];
+    const start = performance.now();
+    let last = start;
+    let frames = 0;
+    function step(now) {
+      if (frames > 0) frameTimes.push(now - last);
+      last = now;
+      frames++;
+      gl.clearColor(0.05, 0.07, 0.12, 1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.uniform1f(uTime, (now - start) * 0.001);
+      gl.drawArrays(gl.TRIANGLES, 0, vertCount);
+      if (now - start < durationMs) {
+        requestAnimationFrame(step);
+      } else {
+        canvas.style.display = 'none';
+        const elapsed = now - start;
+        const sorted = [...frameTimes].sort((a, b) => a - b);
+        const avgMs = frameTimes.reduce((a, b) => a + b, 0) / Math.max(1, frameTimes.length);
+        const p95Ms = sorted[Math.floor(sorted.length * 0.95)] || avgMs;
+        const p99Ms = sorted[Math.floor(sorted.length * 0.99)] || avgMs;
+        const jank = frameTimes.filter(t => t > 20.0).length;
+        const fps = (frames * 1000.0) / Math.max(1, elapsed);
+        statusEl.textContent = 'WebGL Done: ' + fps.toFixed(1) + ' FPS (' + renderer + ')';
+        resolve({
+          supported: true,
+          renderer: renderer,
+          vendor: vendor,
+          trianglesPerFrame: GRID * GRID * 2,
+          frames: frames,
+          elapsedMs: Number(elapsed.toFixed(1)),
+          fps: Number(fps.toFixed(2)),
+          avgFrameMs: Number(avgMs.toFixed(2)),
+          p95FrameMs: Number(p95Ms.toFixed(2)),
+          p99FrameMs: Number(p99Ms.toFixed(2)),
+          jankFramesOver20ms: jank
+        });
+      }
+    }
+    requestAnimationFrame(step);
+  });
+};
+</script>
+</body>
+</html>
