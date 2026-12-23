@@ -716,7 +716,7 @@ def main():
             (() => {
                 switchTab('vault');
                 document.getElementById('v-origin').value = 'https://github.com';
-                document.getElementById('v-user').value = 'engineer@github.com';
+                document.getElementById('v-user').value = 'test@example.com';
                 document.getElementById('v-pass').value = 'GitHubPgoSecret!99';
                 saveCred();
             })()
@@ -947,7 +947,7 @@ def main():
                 (() => {
                     switchTab('vault');
                     document.getElementById('v-origin').value = 'https://gemini.google.com';
-                    document.getElementById('v-user').value = 'personal_account@gemini.google.com';
+                    document.getElementById('v-user').value = 'account1@example.com';
                     document.getElementById('v-pass').value = 'GeminiApp1Secret!42';
                     saveCred();
                 })()
@@ -994,7 +994,7 @@ def main():
         # Verify main browser's Gemini tab did NOT inherit WebApp 1's localStorage or isolated Vault credential
         assert gem_ws.eval_js("localStorage.getItem('webapp_account')") is None
         main_creds = hud_ws.eval_js("(window.__lastHudData && window.__lastHudData.creds) || []")
-        assert all(c.get("username") != "personal_account@gemini.google.com" for c in main_creds)
+        assert all(c.get("username") != "account1@example.com" for c in main_creds)
 
         # Uninstall WebApp 1 & WebApp 2 from main browser HUD and verify 100% data & desktop file purge!
         for target_app in (app1, app2):

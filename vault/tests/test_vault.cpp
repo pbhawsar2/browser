@@ -39,11 +39,11 @@ int main() {
 
     {
         AesGcmPasswordVault v(tmp);
-        CHECK(v.saveOrUpdate("https://github.com/login", "piyush", "S3cr3t!Pass"));
+        CHECK(v.saveOrUpdate("https://github.com/login", "testuser", "S3cr3t!Pass"));
         CHECK(v.saveOrUpdate("https://example.com/auth", "alice", "alpha123"));
 
         // Update existing credential cleanly
-        CHECK(v.saveOrUpdate("https://github.com/settings", "piyush", "NewP@ss456"));
+        CHECK(v.saveOrUpdate("https://github.com/settings", "testuser", "NewP@ss456"));
 
         // Security: reject non-web schemes (javascript:, file://, data:) and userinfo (@) spoofing
         CHECK(!v.saveOrUpdate("javascript:alert(1)", "u", "p"));
@@ -52,12 +52,12 @@ int main() {
         CHECK(!v.saveOrUpdate("https://evil.com@bank.com", "u", "p"));
 
         auto gh = v.findForOrigin("https://github.com/repo");
-        CHECK(gh.size() == 1 && gh[0].username == "piyush" && gh[0].password == "NewP@ss456");
+        CHECK(gh.size() == 1 && gh[0].username == "testuser" && gh[0].password == "NewP@ss456");
         CHECK(v.countForOrigin("https://github.com/repo") == 1);
         CHECK(v.countForOrigin("https://nonexistent.example") == 0);
         auto meta = v.listMetadata();
         CHECK(meta.size() == 2);
-        CHECK(meta[0].origin == "https://github.com" && meta[0].username == "piyush");
+        CHECK(meta[0].origin == "https://github.com" && meta[0].username == "testuser");
     }
 
     // Verify encrypted file on disk contains ZERO plaintext password
@@ -75,7 +75,7 @@ int main() {
         CHECK(all.size() == 2);
         auto gh = v2.findForOrigin("https://github.com");
         CHECK(gh.size() == 1 && gh[0].password == "NewP@ss456");
-        CHECK(v2.remove("https://github.com", "piyush"));
+        CHECK(v2.remove("https://github.com", "testuser"));
         CHECK(v2.listAll().size() == 1);
     }
 
