@@ -7,6 +7,12 @@
 
 # Editor / IDE / OS clutter
 .vscode/
+.idea/
+.cache/
+__pycache__/
+*.pyc
+compile_commands.json
+*.log
 *.swp
 *.swo
 *~
