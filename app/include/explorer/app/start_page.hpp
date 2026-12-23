@@ -164,7 +164,7 @@ inline std::string startPageDataUrl() {
     <div class="brand">Explorer</div>
     <div class="badge">Blink + V8 · Brave Shield · AMD Cezanne Hardware Acceleration</div>
   </div>
-  <form onsubmit="event.preventDefault(); const q=document.getElementById('q').value.trim(); if(!q) return; location.href = (!q.includes(' ') && q.includes('.')) ? (q.startsWith('http')?q:'https://'+q) : 'https://www.google.com/search?q='+encodeURIComponent(q);">
+  <form onsubmit="event.preventDefault(); const q=document.getElementById('q').value.trim(); if(!q) return; if(/^https?:\/\//i.test(q)){location.href=q;return;} if(!/\s/.test(q)){const h=q.split(/[/?#]/)[0].replace(/:\d{1,5}$/,''); if(h==='localhost'||/^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d/.test(h)){location.href='http://'+q;return;} if(/^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/i.test(h)){location.href='https://'+q;return;}} location.href='https://www.google.com/search?q='+encodeURIComponent(q);">
     <input id="q" type="text" placeholder="Search Google or enter a URL..." autofocus>
     <button type="submit">Search</button>
   </form>

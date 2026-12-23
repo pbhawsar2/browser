@@ -44,10 +44,14 @@ int main() {
                               "https://www.zee5.com/", ResourceKind::Script);
     CHECK(!d6.block);
 
-    // 4. ResourceKind::Ping matches $ping rule (facebook.com/tr$image,xmlhttprequest,ping).
+    // 4. ResourceKind::Ping matches $ping rule (facebook.com/tr$image,xmlhttprequest,ping)
+    //    AND same URL with a non-matching ResourceKind (Script) MUST NOT collide in TL cache!
     auto dp = shield.evaluate("https://www.facebook.com/tr?id=123",
                               "https://www.example.com/", ResourceKind::Ping);
     CHECK(dp.block);
+    auto dp_script = shield.evaluate("https://www.facebook.com/tr?id=123",
+                                     "https://www.example.com/", ResourceKind::Script);
+    CHECK(!dp_script.block);
 
     // 5. Instant On/Off toggle disables blocking immediately.
     shield.setEnabled(false);

@@ -252,6 +252,14 @@ public:
         }
 
         // 2. Untrusted Web Content: NEVER expose explorerHost!
+        //    Skip internal data: pages (Start Page, Error Pages) to avoid wasted V8 compile overhead,
+        //    but note that on initial main-frame navigation OnContextCreated may fire while frame->GetURL()
+        //    is still empty/about:blank — so main frames only skip explicit data: URLs!
+        std::string frame_url = frame->GetURL().ToString();
+        const bool is_data_url = (frame_url.rfind("data:", 0) == 0);
+        const bool is_http_frame =
+            (frame_url.rfind("https://", 0) == 0 || frame_url.rfind("http://", 0) == 0);
+
         //    Register write-only passive hooks captured privately inside our IIFE closure and immediately
         //    deleted from window so untrusted webpage scripts cannot invoke or spoof them.
         if (frame->IsMain()) {
@@ -260,127 +268,146 @@ public:
                 pid_msg->GetArgumentList()->SetInt(0, static_cast<int>(::getpid()));
                 frame->SendProcessMessage(PID_BROWSER, pid_msg);
             }
-            CefRefPtr<CefV8Value> global = context->GetGlobal();
-            CefRefPtr<CefV8Handler> cb = new ContentPageBridgeHandler(browser);
-            const auto attr = static_cast<CefV8Value::PropertyAttribute>(V8_PROPERTY_ATTRIBUTE_DONTENUM);
-            global->SetValue("__expTopbarReveal",
-                             CefV8Value::CreateFunction("__expTopbarReveal", cb), attr);
-            global->SetValue("__expMediaState",
-                             CefV8Value::CreateFunction("__expMediaState", cb), attr);
-            global->SetValue("__expLoginCapture",
-                             CefV8Value::CreateFunction("__expLoginCapture", cb), attr);
+            if (!is_data_url) {
+                CefRefPtr<CefV8Value> global = context->GetGlobal();
+                CefRefPtr<CefV8Handler> cb = new ContentPageBridgeHandler(browser);
+                const auto attr = static_cast<CefV8Value::PropertyAttribute>(V8_PROPERTY_ATTRIBUTE_DONTENUM);
+                global->SetValue("__expTopbarReveal",
+                                 CefV8Value::CreateFunction("__expTopbarReveal", cb), attr);
+                global->SetValue("__expMediaState",
+                                 CefV8Value::CreateFunction("__expMediaState", cb), attr);
+                global->SetValue("__expLoginCapture",
+                                 CefV8Value::CreateFunction("__expLoginCapture", cb), attr);
 
-            static const char* kPageUxHooksJs = R"JS((() => {
-                const _topbarReveal = typeof window.__expTopbarReveal === 'function' ? window.__expTopbarReveal : null;
-                const _mediaState = typeof window.__expMediaState === 'function' ? window.__expMediaState : null;
-                const _loginCapture = typeof window.__expLoginCapture === 'function' ? window.__expLoginCapture : null;
-                try { delete window.__expTopbarReveal; } catch {}
-                try { delete window.__expMediaState; } catch {}
-                try { delete window.__expLoginCapture; } catch {}
-                if (window.__explorerUxWired) return;
-                window.__explorerUxWired = true;
-                let autohideActive = false;
-                let lastY = window.scrollY || 0;
-                let hidden = false;
-                let ticking = false;
-                let lastToggleTs = 0;
-                const setBar = (reveal) => {
-                    if (hidden === !reveal) return;
-                    if (!reveal) {
-                        const docH = document.documentElement ? document.documentElement.scrollHeight : 0;
-                        if (docH < window.innerHeight + 450) return;
-                    }
-                    const now = performance.now();
-                    if (!reveal && (now - lastToggleTs) < 350) return;
-                    lastToggleTs = now;
-                    hidden = !reveal;
-                    try { if (_topbarReveal) _topbarReveal(!!reveal); } catch {}
-                };
-                const onScroll = () => {
-                    if (ticking) return;
-                    ticking = true;
-                    requestAnimationFrame(() => {
-                        ticking = false;
-                        const y = window.scrollY || 0;
-                        const dy = y - lastY;
-                        if (y < 28 || dy < -24) setBar(true);
-                        else if (y > 110 && dy > 28) setBar(false);
-                        lastY = y;
+                static const char* kPageUxHooksJs = R"JS((() => {
+                    const _topbarReveal = typeof window.__expTopbarReveal === 'function' ? window.__expTopbarReveal : null;
+                    const _mediaState = typeof window.__expMediaState === 'function' ? window.__expMediaState : null;
+                    const _loginCapture = typeof window.__expLoginCapture === 'function' ? window.__expLoginCapture : null;
+                    try { delete window.__expTopbarReveal; } catch {}
+                    try { delete window.__expMediaState; } catch {}
+                    try { delete window.__expLoginCapture; } catch {}
+                    if (window.__explorerUxWired) return;
+                    window.__explorerUxWired = true;
+                    let autohideActive = false;
+                    let lastY = window.scrollY || 0;
+                    let hidden = false;
+                    let ticking = false;
+                    let lastToggleTs = 0;
+                    const setBar = (reveal) => {
+                        if (hidden === !reveal) return;
+                        const now = performance.now();
+                        if (!reveal && (now - lastToggleTs) < 450) return;
+                        if (!reveal) {
+                            const docH = document.documentElement ? document.documentElement.scrollHeight : 0;
+                            if (docH < window.innerHeight + 480) return;
+                        }
+                        lastToggleTs = now;
+                        hidden = !reveal;
+                        try { if (_topbarReveal) _topbarReveal(!!reveal); } catch {}
+                    };
+                    const onScroll = () => {
+                        if (ticking) return;
+                        ticking = true;
+                        requestAnimationFrame(() => {
+                            ticking = false;
+                            const y = window.scrollY || 0;
+                            const dy = y - lastY;
+                            if (y < 28 || dy < -28) setBar(true);
+                            else if (y > 140 && dy > 32) setBar(false);
+                            lastY = y;
+                        });
+                    };
+                    const onMouseMove = (e) => {
+                        if (hidden && e.clientY <= 8) setBar(true);
+                    };
+                    Object.defineProperty(window, '__setExplorerAutohide', {
+                        value: (enabled) => {
+                            const want = !!enabled;
+                            if (want === autohideActive) return;
+                            autohideActive = want;
+                            if (want) {
+                                lastY = window.scrollY || 0;
+                                window.addEventListener('scroll', onScroll, { passive: true });
+                                window.addEventListener('mousemove', onMouseMove, { passive: true });
+                            } else {
+                                window.removeEventListener('scroll', onScroll);
+                                window.removeEventListener('mousemove', onMouseMove);
+                                hidden = false;
+                            }
+                        },
+                        enumerable: false,
+                        configurable: false,
+                        writable: false
                     });
-                };
-                const onMouseMove = (e) => {
-                    if (hidden && e.clientY <= 8) setBar(true);
-                };
-                Object.defineProperty(window, '__setExplorerAutohide', {
-                    value: (enabled) => {
-                        const want = !!enabled;
-                        if (want === autohideActive) return;
-                        autohideActive = want;
-                        if (want) {
-                            lastY = window.scrollY || 0;
-                            window.addEventListener('scroll', onScroll, { passive: true });
-                            window.addEventListener('mousemove', onMouseMove, { passive: true });
+                    let lastMediaPlaying = false;
+                    const syncMedia = (ev) => {
+                        const tgt = ev && ev.target;
+                        if (tgt && !(tgt instanceof HTMLMediaElement)) return;
+                        let playing = false;
+                        // O(1) fast paths avoid full-DOM querySelectorAll('video, audio') scans on feeds.
+                        if (tgt && (ev.type === 'play' || ev.type === 'playing')) {
+                            if (!tgt.paused && !tgt.ended && tgt.readyState > 1) {
+                                playing = true;
+                            } else {
+                                return;
+                            }
+                        } else if (!lastMediaPlaying) {
+                            return;
                         } else {
-                            window.removeEventListener('scroll', onScroll);
-                            window.removeEventListener('mousemove', onMouseMove);
-                            hidden = false;
+                            const els = document.querySelectorAll('video, audio');
+                            for (let i = 0; i < els.length; ++i) {
+                                if (!els[i].paused && !els[i].ended && els[i].readyState > 1) {
+                                    playing = true;
+                                    break;
+                                }
+                            }
                         }
-                    },
-                    enumerable: false,
-                    configurable: false,
-                    writable: false
-                });
-                let lastMediaPlaying = false;
-                const syncMedia = (ev) => {
-                    if (ev && ev.target && !(ev.target instanceof HTMLMediaElement)) return;
-                    const els = document.querySelectorAll('video, audio');
-                    let playing = false;
-                    for (let i = 0; i < els.length; ++i) {
-                        if (!els[i].paused && !els[i].ended && els[i].readyState > 1) {
-                            playing = true;
-                            break;
+                        if (playing !== lastMediaPlaying) {
+                            lastMediaPlaying = playing;
+                            try { if (_mediaState) _mediaState(playing); } catch {}
                         }
-                    }
-                    if (playing !== lastMediaPlaying) {
-                        lastMediaPlaying = playing;
-                        try { if (_mediaState) _mediaState(playing); } catch {}
-                    }
-                };
-                document.addEventListener('play', syncMedia, true);
-                document.addEventListener('playing', syncMedia, true);
-                document.addEventListener('pause', syncMedia, true);
-                document.addEventListener('ended', syncMedia, true);
-                document.addEventListener('emptied', syncMedia, true);
-                document.addEventListener('submit', (e) => {
-                    const form = e.target;
-                    if (!form || !form.querySelector) return;
-                    const pw = form.querySelector('input[type="password"]');
-                    if (!pw || !pw.value) return;
-                    const usr = form.querySelector('input[type="email"], input[type="text"], input[autocomplete="username"]');
-                    if (usr && usr.value && location.origin && location.origin.startsWith('http')) {
-                        try { if (_loginCapture) _loginCapture(usr.value.trim(), pw.value); } catch {}
-                    }
-                }, true);
-            })();)JS";
-            frame->ExecuteJavaScript(kPageUxHooksJs, "explorer://ux-hooks", 0);
+                    };
+                    document.addEventListener('play', syncMedia, true);
+                    document.addEventListener('playing', syncMedia, true);
+                    document.addEventListener('pause', syncMedia, true);
+                    document.addEventListener('ended', syncMedia, true);
+                    document.addEventListener('emptied', syncMedia, true);
+                    document.addEventListener('submit', (e) => {
+                        const form = e.target;
+                        if (!form || !form.querySelector) return;
+                        const pw = form.querySelector('input[type="password"]');
+                        if (!pw || !pw.value) return;
+                        const usr = form.querySelector('input[autocomplete="username"]') ||
+                                    form.querySelector('input[type="email"]') ||
+                                    form.querySelector('input[type="text"][name*="user" i], input[type="text"][name*="login" i], input[type="text"][name*="email" i], input[type="text"][id*="user" i], input[type="text"][id*="login" i]') ||
+                                    form.querySelector('input[type="text"]:not([type="hidden"])');
+                        if (usr && usr.value && location.origin && location.origin.startsWith('http')) {
+                            try { if (_loginCapture) _loginCapture(usr.value.trim(), pw.value); } catch {}
+                        }
+                    }, true);
+                })();)JS";
+                frame->ExecuteJavaScript(kPageUxHooksJs, "explorer://ux-hooks", 0);
+            }
         }
 
         // 3. Hardware AV1 gatekeeper (forces VCN VP9 on Cezanne instead of CPU dav1d).
-        //    Skip non-network subframes (about:blank, data:, chrome-extension:) to avoid idle iframe JS overhead.
+        //    Skip internal data: main frames and non-HTTP subframes to avoid idle iframe JS overhead.
         if (services_.hw.tuning_disabled || !media_policy_.shouldDisableSoftwareAv1()) {
             return;
         }
-        if (!frame->IsMain()) {
-            std::string f_url = frame->GetURL().ToString();
-            if (f_url.rfind("https://", 0) != 0 && f_url.rfind("http://", 0) != 0) {
-                return;
-            }
+        if (frame->IsMain() ? is_data_url : !is_http_frame) {
+            return;
         }
         static const char* kAv1GatekeeperJs = R"JS((() => {
             if (window.__explorerAv1Gated) return;
             window.__explorerAv1Gated = true;
             const av1Re = /(?:^|[\s,;="'])av(?:01|1)(?:$|[\s,;="'.])/i;
-            const isAv1 = (m) => !!m && av1Re.test(String(m));
+            const isAv1 = (m) => {
+                if (!m) return false;
+                const s = String(m);
+                if (s.indexOf('av') === -1 && s.indexOf('AV') === -1 && s.indexOf('Av') === -1) return false;
+                return av1Re.test(s);
+            };
             if (window.MediaSource && typeof MediaSource.isTypeSupported === 'function') {
                 const orig = MediaSource.isTypeSupported.bind(MediaSource);
                 MediaSource.isTypeSupported = (m) => isAv1(m) ? false : orig(m);
@@ -440,10 +467,9 @@ int main(int argc, char* argv[]) {
         ::setenv("EXPLORER_IGPU_VENDOR", vendor.c_str(), 1);
         hw.on_battery = power_gov->isOnBatteryBoot();
         hw.va_caps = va_prober.probe(node);
-        bool turbo = !hw.on_battery || (std::getenv("EXPLORER_TURBO") != nullptr);
-        power_gov->applyTimerSlackNs(turbo ? 50'000UL : 2'000'000UL);
+        // Keep 50 us timer slack on both AC and battery to preserve jitter-free 144 Hz frame pacing.
+        power_gov->applyTimerSlackNs(50'000UL);
         ::setenv("EXPLORER_ON_BATTERY", hw.on_battery ? "1" : "0", 1);
-        ::setenv("EXPLORER_TURBO_SLACK", turbo ? "1" : "0", 1);
         ::setenv("EXPLORER_VA_AV1", hw.va_caps.av1 ? "1" : "0", 1);
     } else {
         // Zero-syscall subprocess fast-path: inherit pre-discovered iGPU node/vendor & isolation env from parent!
@@ -462,9 +488,7 @@ int main(int argc, char* argv[]) {
         hw.on_battery = (on_batt != nullptr && on_batt[0] == '1');
         const char* va_av1 = std::getenv("EXPLORER_VA_AV1");
         hw.va_caps.av1 = (va_av1 != nullptr && va_av1[0] == '1');
-        const char* ts = std::getenv("EXPLORER_TURBO_SLACK");
-        bool turbo = (ts != nullptr && ts[0] == '1');
-        power_gov->applyTimerSlackNs(turbo ? 50'000UL : 2'000'000UL);
+        power_gov->applyTimerSlackNs(50'000UL);
     }
 
     explorer::policy::MediaCodecPolicy media_policy(hw.va_caps, hw.allow_dgpu);
@@ -529,7 +553,7 @@ int main(int argc, char* argv[]) {
         services.throttler = std::make_shared<explorer::hal::LinuxProcessThrottler>();
         services.telemetry = std::make_shared<explorer::hal::LinuxTelemetryMonitor>();
         services.shield = std::make_shared<explorer::shield::BraveAdblockShield>(
-            base_profile_dir / "filters", true);
+            base_profile_dir / "filters", true, /*async_disk_load=*/true);
         // Each installed WebApp gets its own isolated encrypted password vault in launch_cfg.profile_dir
         // so uninstalling the WebApp purges 100% of its sign-ins, cookies, and caches!
         services.vault = std::make_shared<explorer::vault::AesGcmPasswordVault>(launch_cfg.profile_dir);
@@ -586,6 +610,16 @@ int main(int argc, char* argv[]) {
     settings.persist_session_cookies = 0;
     settings.remote_debugging_port = remote_debug_port;
     settings.log_severity = LOGSEVERITY_WARNING;
+    // Prevent bright white pre-paint flash when opening tabs in dark mode.
+    bool init_dark = services.display_ctrl ? services.display_ctrl->prefersDarkTheme() : true;
+    {
+        explorer::app::PrefsStore pstore(launch_cfg.profile_dir / "prefs.json");
+        auto init_prefs = pstore.load();
+        if (init_prefs.theme_mode == "dark") init_dark = true;
+        else if (init_prefs.theme_mode == "light") init_dark = false;
+    }
+    settings.background_color = init_dark ? CefColorSetARGB(255, 8, 12, 20)
+                                          : CefColorSetARGB(255, 248, 250, 252);
     CefString(&settings.root_cache_path).FromString(launch_cfg.profile_dir.string());
     CefString(&settings.cache_path).FromString(launch_cfg.profile_dir.string());
 

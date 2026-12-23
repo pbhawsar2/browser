@@ -19,14 +19,18 @@ int main() {
     using namespace explorer::policy;
     using namespace explorer::hal;
 
-    // 1. PowerPolicyEngine bidirectional manual override + source reset.
+    // 1. PowerPolicyEngine browser-local mode + strict OS non-interference (never requests PPD hold).
     PowerPolicyEngine pwr(false);  // Boot on AC
     CHECK(!pwr.isBatteryMode());
+    CHECK(!pwr.wantsPerformanceHold());  // Never hijack OS GNOME/TuneD power profile!
     CHECK(pwr.targetRefreshHz() == 144.0);
     CHECK(pwr.timerSlackNs() == 50'000UL);
 
-    pwr.setManualTurbo(false);  // Force battery saver on AC (keeps OS display refresh rate untouched)
+    pwr.setManualTurbo(true);  // Browser-local turbo never triggers OS-wide PPD hold
+    CHECK(!pwr.wantsPerformanceHold());
+    pwr.setManualTurbo(false);  // Browser-local power-saving mode on AC
     CHECK(pwr.isBatteryMode());
+    CHECK(!pwr.wantsPerformanceHold());
     CHECK(pwr.targetRefreshHz() == 144.0);
     pwr.setCinema60Hz(true);
     CHECK(pwr.targetRefreshHz() == 60.0);
@@ -95,7 +99,12 @@ int main() {
 
     // 4. Navigation policy: Google default search + URL normalization + strict secure-origin checks + 1.00x zoom math.
     CHECK(normalizeOmnibarInput("github.com") == "https://github.com");
+    CHECK(normalizeOmnibarInput("amazon.in/dp/B09G9BL5CP") == "https://amazon.in/dp/B09G9BL5CP");
     CHECK(normalizeOmnibarInput("localhost:3000") == "http://localhost:3000");
+    CHECK(normalizeOmnibarInput("192.168.1.1") == "http://192.168.1.1");
+    CHECK(normalizeOmnibarInput("10.0.0.5:8080/status") == "http://10.0.0.5:8080/status");
+    CHECK(normalizeOmnibarInput("3.14") == "https://www.google.com/search?q=3.14");
+    CHECK(normalizeOmnibarInput("foo..bar") == "https://www.google.com/search?q=foo..bar");
     CHECK(normalizeOmnibarInput("ryzen 5800h linux") == "https://www.google.com/search?q=ryzen+5800h+linux");
 
     CHECK(isSecureWebOrigin("https://github.com/login"));

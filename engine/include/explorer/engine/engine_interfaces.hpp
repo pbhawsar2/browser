@@ -101,6 +101,11 @@ inline std::optional<ShortcutAction> mapKeyEventToShortcut(int vk,
     return std::nullopt;
 }
 
+enum class TabOpenMode {
+    ForegroundTab,
+    BackgroundTab,
+};
+
 struct DownloadRecord {
     uint32_t id = 0;
     std::string filename;
@@ -123,7 +128,18 @@ public:
     virtual void onTabProgressChanged(uint64_t tab_id, double progress) = 0;
     virtual void onTabLoadingChanged(uint64_t tab_id, bool is_loading, bool can_back, bool can_fwd) = 0;
     virtual void onTabFullscreenChanged(uint64_t tab_id, bool fullscreen) = 0;
-    virtual void onTabPopupRequested(const std::string& url) = 0;
+    /// Called when a link or script requests opening a URL in a new tab (Ctrl+Click, Middle-Click,
+    /// Shift+Click, `<a target="_blank">`, or context menu).
+    virtual void onTabOpenUrlRequested(uint64_t opener_tab_id,
+                                       const std::string& url,
+                                       TabOpenMode mode,
+                                       bool user_gesture) = 0;
+    /// Called when a page attempts an unsolicited popup (`user_gesture == false`).
+    /// Returns true if allowed by the site's popup permission, false if blocked.
+    virtual bool onTabAllowUnsolicitedPopup(uint64_t opener_tab_id,
+                                            const std::string& target_url) = 0;
+    virtual void onTabCopyTextRequested(const std::string& /*text*/) {}
+    virtual void onTabInspectElementRequested(uint64_t /*tab_id*/, int /*x*/, int /*y*/) {}
     virtual void onTabRendererPid(uint64_t tab_id, pid_t pid) = 0;
     virtual void onTabShortcut(ShortcutAction action) = 0;
     virtual void onTabDownloadUpdated(const DownloadRecord& record) = 0;

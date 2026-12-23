@@ -4,8 +4,8 @@
 set -euo pipefail
 
 DEST="${EXPLORER_CEF_DIR:-$HOME/.local/share/explorer-cef}"
-CEF_VER="158.0.3+g8c29be2+chromium-158.0.8127.18"
-TARBALL_URL="https://cef-builds.spotifycdn.com/cef_binary_158.0.3%2Bg8c29be2%2Bchromium-158.0.8127.18_linux64_minimal.tar.bz2"
+CEF_VER="158.0.6+g23f1736+chromium-158.0.8127.89"
+TARBALL_URL="https://cef-builds.spotifycdn.com/cef_binary_158.0.6%2Bg23f1736%2Bchromium-158.0.8127.89_linux64_minimal.tar.bz2"
 
 if [[ -f "$DEST/Release/libcef.so" && -f "$DEST/cmake/FindCEF.cmake" ]]; then
     echo "CEF runtime already installed at $DEST"
@@ -23,6 +23,7 @@ SRC="$(find "$TMPDIR" -maxdepth 1 -type d -name 'cef_binary_*' | head -n 1)"
 strip --strip-unneeded "$SRC/Release/libcef.so"
 cp -a "$SRC/Resources/"* "$SRC/Release/"
 cp -a "$SRC/cmake" "$SRC/include" "$SRC/libcef_dll" "$SRC/Release" "$SRC/Resources" "$DEST/"
+echo "$CEF_VER" > "$DEST/CEF_VERSION"
 
 # Ensure resources (icudtl.dat, *.pak, locales/) sit next to libcef.so for reliable lookup
 cp -an "$DEST/Resources/"* "$DEST/Release/" 2>/dev/null || true

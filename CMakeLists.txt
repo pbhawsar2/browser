@@ -24,11 +24,17 @@ if(NOT DEFINED CEF_ROOT OR "${CEF_ROOT}" STREQUAL "")
 endif()
 
 option(EXPLORER_NATIVE_ARCH "Enable -march=native CPU-specific codegen" ON)
-set(EXPLORER_OPT_FLAGS -O3 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+set(EXPLORER_BASE_OPT_FLAGS -O3 -fno-plt -ffunction-sections -fdata-sections)
 if(EXPLORER_NATIVE_ARCH)
-    list(APPEND EXPLORER_OPT_FLAGS -march=native)
+    list(APPEND EXPLORER_BASE_OPT_FLAGS -march=native -mtune=native)
 endif()
-set(EXPLORER_LINK_FLAGS "")
+set(EXPLORER_OPT_FLAGS ${EXPLORER_BASE_OPT_FLAGS} -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+find_program(EXPLORER_LLD_BIN ld.lld)
+if(EXPLORER_LLD_BIN AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set(EXPLORER_LINK_FLAGS "-fuse-ld=lld" "-Wl,-O3" "-Wl,--icf=safe" "-Wl,--as-needed" "-Wl,-z,relro,-z,now")
+else()
+    set(EXPLORER_LINK_FLAGS "-Wl,-O2" "-Wl,--as-needed")
+endif()
 
 option(EXPLORER_PGO_GENERATE "Build with Clang PGO instrumentation (-fprofile-generate)" OFF)
 set(EXPLORER_PGO_DIR "${CMAKE_BINARY_DIR}/pgo-raw" CACHE PATH "Directory for raw PGO .profraw profiles")
@@ -36,10 +42,18 @@ set(EXPLORER_PGO_USE "" CACHE FILEPATH "Path to merged Clang .profdata file for 
 
 if(EXPLORER_PGO_GENERATE)
     message(STATUS "Explorer PGO Stage 1: Enabling instrumentation -> ${EXPLORER_PGO_DIR}")
+    list(APPEND EXPLORER_BASE_OPT_FLAGS "-fprofile-generate=${EXPLORER_PGO_DIR}")
     list(APPEND EXPLORER_OPT_FLAGS "-fprofile-generate=${EXPLORER_PGO_DIR}")
     list(APPEND EXPLORER_LINK_FLAGS "-fprofile-generate=${EXPLORER_PGO_DIR}")
 elseif(NOT "${EXPLORER_PGO_USE}" STREQUAL "" AND EXISTS "${EXPLORER_PGO_USE}")
     message(STATUS "Explorer PGO Stage 2: Using profile data -> ${EXPLORER_PGO_USE} (+ ThinLTO)")
+    list(APPEND EXPLORER_BASE_OPT_FLAGS
+        "-fprofile-use=${EXPLORER_PGO_USE}"
+        "-Wno-profile-instr-out-of-date"
+        "-Wno-profile-instr-unprofiled"
+        "-Wno-backend-plugin"
+        "-flto=thin"
+    )
     list(APPEND EXPLORER_OPT_FLAGS
         "-fprofile-use=${EXPLORER_PGO_USE}"
         "-Wno-profile-instr-out-of-date"
@@ -47,7 +61,12 @@ elseif(NOT "${EXPLORER_PGO_USE}" STREQUAL "" AND EXISTS "${EXPLORER_PGO_USE}")
         "-Wno-backend-plugin"
         "-flto=thin"
     )
-    list(APPEND EXPLORER_LINK_FLAGS "-fprofile-use=${EXPLORER_PGO_USE}" "-flto=thin")
+    list(APPEND EXPLORER_LINK_FLAGS "-fprofile-use=${EXPLORER_PGO_USE}" "-flto=thin" "-Wl,--gc-sections")
+    if(EXPLORER_LLD_BIN AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        list(APPEND EXPLORER_LINK_FLAGS "-Wl,--lto-O3" "-Wl,-mllvm,-mcpu=native")
+    endif()
+else()
+    list(APPEND EXPLORER_LINK_FLAGS "-Wl,--gc-sections")
 endif()
 
 # ------------------------------------------------------------------------------
@@ -153,6 +172,9 @@ if(DEFINED CEF_ROOT AND EXISTS "${CEF_ROOT}/cmake/FindCEF.cmake")
     find_package(CEF REQUIRED)
 
     add_subdirectory("${CEF_LIBCEF_DLL_WRAPPER_PATH}" libcef_dll_wrapper)
+    # Compile CEF's C++ <-> C ABI wrapper with identical Zen 3 + ThinLTO + PGO optimization
+    # so every browser/IPC callback boundary benefits from native codegen & cross-TU inlining.
+    target_compile_options(libcef_dll_wrapper PRIVATE ${EXPLORER_BASE_OPT_FLAGS})
 
     add_library(explorer_engine STATIC
         engine/src/cef_flags.cpp

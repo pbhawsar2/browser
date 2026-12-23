@@ -28,7 +28,8 @@ public:
     /// Effective battery-saving mode: manual override wins, otherwise follows AC/battery source.
     bool isBatteryMode() const;
     PowerMode mode() const;
-    bool wantsPerformanceHold() const { return !isBatteryMode(); }
+    /// Always false: Explorer strictly never overrides Fedora/GNOME/TuneD OS power profiles or TDP.
+    bool wantsPerformanceHold() const { return false; }
     double targetRefreshHz() const;
     unsigned long timerSlackNs() const;
     int telemetryIntervalMs(bool hud_open) const;

@@ -81,6 +81,9 @@ void AmdCezanneGpuIsolator::applyIsolationEnv(const std::string& vendor, bool al
     // Scoped strictly to Optimus isolation so EXPLORER_ALLOW_DGPU=1 remains free to use NVDEC.
     if (vendor == "0x1002") {
         setEnvDefault("LIBVA_DRIVER_NAME", "radeonsi");
+        // Offload Mesa radeonsi GL state validation & command encoding onto a dedicated worker thread
+        // (process-local only; boosts 144 Hz Skia ANGLE GL compositing & WebGL on 8C/16T Zen 3).
+        setEnvDefault("mesa_glthread", "true");
         if (fs::exists("/usr/lib64/dri-freeworld", ec) || fs::exists("/usr/lib64/dri", ec)) {
             setEnvDefault("LIBVA_DRIVERS_PATH", "/usr/lib64/dri-freeworld:/usr/lib64/dri");
         }

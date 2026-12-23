@@ -51,7 +51,9 @@ public:
 /// Production shield backed by Brave's `adblock-rust` engine (`libexplorer_shield_brave.a`).
 class BraveAdblockShield final : public IContentShield {
 public:
-    explicit BraveAdblockShield(std::filesystem::path filters_dir = {}, bool enabled = true);
+    explicit BraveAdblockShield(std::filesystem::path filters_dir = {},
+                                bool enabled = true,
+                                bool async_disk_load = false);
     ~BraveAdblockShield() override;
 
     BraveAdblockShield(const BraveAdblockShield&) = delete;
@@ -72,6 +74,7 @@ private:
     std::string loadCombinedRules() const;
     std::string computeFilterFingerprint() const;
     void saveBinaryCache(size_t rule_count, const std::string& fingerprint) const;
+    void loadDiskFiltersIntoHandle();
 
     void* handle_ = nullptr;
     std::filesystem::path filters_dir_;
@@ -80,6 +83,7 @@ private:
     std::atomic<bool> shutting_down_{false};
     std::atomic<pid_t> active_curl_pid_{-1};
     std::mutex update_mu_;
+    std::thread init_thread_;
     std::thread update_thread_;
     mutable std::atomic<uint64_t> blocked_count_{0};
 };

@@ -4,7 +4,10 @@
 #include "include/cef_parser.h"
 #include "include/wrapper/cef_helpers.h"
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
@@ -12,6 +15,39 @@
 namespace explorer::engine {
 
 namespace {
+
+constexpr int kMenuOpenLinkBgTab = MENU_ID_USER_FIRST + 1;
+constexpr int kMenuOpenLinkFgTab = MENU_ID_USER_FIRST + 2;
+constexpr int kMenuCopyLinkUrl = MENU_ID_USER_FIRST + 3;
+constexpr int kMenuOpenMediaTab = MENU_ID_USER_FIRST + 4;
+constexpr int kMenuCopyMediaUrl = MENU_ID_USER_FIRST + 5;
+constexpr int kMenuSearchSelection = MENU_ID_USER_FIRST + 6;
+constexpr int kMenuInspectElement = MENU_ID_USER_FIRST + 7;
+
+bool isHttpOrHttpsUrl(std::string_view url) {
+    return url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0;
+}
+
+std::string jsStringEscape(std::string_view in) {
+    std::string out;
+    out.reserve(in.size() + 16);
+    for (unsigned char c : in) {
+        switch (c) {
+            case '\\': out += "\\\\"; break;
+            case '"': out += "\\\""; break;
+            case '\'': out += "\\'"; break;
+            case '<': out += "\\u003c"; break;
+            case '>': out += "\\u003e"; break;
+            case '&': out += "\\u0026"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            default:
+                if (c >= 0x20 && c != 0x7f) out.push_back(static_cast<char>(c));
+                break;
+        }
+    }
+    return out;
+}
 
 std::string htmlEscape(std::string_view in) {
     std::string out;
@@ -32,25 +68,37 @@ std::string htmlEscape(std::string_view in) {
 std::string buildErrorPageDataUrl(const std::string& heading,
                                   const std::string& detail,
                                   const std::string& target_url) {
+    std::string reload_action = isHttpOrHttpsUrl(target_url)
+                                    ? ("location.href=\"" + jsStringEscape(target_url) + "\"")
+                                    : "location.reload()";
     std::string html =
         "<!DOCTYPE html><html><head><meta charset='utf-8'><title>" + htmlEscape(heading) +
         "</title><style>"
         "body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;"
         "background:#080C14;color:#F8FAFC;font-family:system-ui,-apple-system,sans-serif;}"
         "@media(prefers-color-scheme:light){body{background:#F1F5F9;color:#0F172A;}"
-        ".card{background:#FFFFFF;border-color:#CBD5E1;}}"
+        ".card{background:#FFFFFF;border-color:#CBD5E1;}"
+        "button.sec{background:#E2E8F0;color:#0F172A;}button.sec:hover{background:#CBD5E1;}}"
         ".card{max-width:520px;padding:28px 32px;border-radius:14px;background:#0F172A;"
         "border:1px solid #334155;box-shadow:0 12px 32px rgba(0,0,0,0.35);}"
         "h1{margin:0 0 10px;font-size:20px;font-weight:700;}"
         "p{margin:0 0 10px;font-size:14px;opacity:0.85;word-break:break-word;line-height:1.5;}"
         ".code{font-family:ui-monospace,monospace;font-size:12px;opacity:0.7;margin-bottom:18px;}"
+        ".actions{display:flex;gap:10px;flex-wrap:wrap;}"
         "button{background:#0284C7;color:#fff;border:none;border-radius:8px;padding:9px 18px;"
         "font-size:13.5px;font-weight:600;cursor:pointer;}"
         "button:hover{background:#0369A1;}"
+        "button.sec{background:#1E293B;color:#E2E8F0;}"
+        "button.sec:hover{background:#334155;}"
         "</style></head><body><div class='card'><h1>" + htmlEscape(heading) + "</h1>"
         "<p>" + htmlEscape(target_url) + "</p>"
         "<div class='code'>" + htmlEscape(detail) + "</div>"
-        "<button onclick='location.reload()'>Reload Page</button></div></body></html>";
+        "<div class='actions'>"
+        "<button id='reload-btn'>Reload Page</button>"
+        "<button class='sec' onclick='history.back()'>Go Back</button>"
+        "</div><script>document.getElementById('reload-btn').onclick=function(){" +
+        reload_action +
+        ";};</script></div></body></html>";
     return "data:text/html;charset=utf-8;base64," + CefBase64Encode(html.data(), html.size()).ToString();
 }
 
@@ -130,11 +178,15 @@ ExplorerCefClient::ExplorerCefClient(
     uint64_t tab_id,
     ITabObserver* observer,
     std::shared_ptr<const explorer::shield::IContentShield> shield,
-    double default_zoom_factor)
+    double default_zoom_factor,
+    PopupClientFactory popup_factory,
+    PopupAbortedCallback popup_aborted_cb)
     : tab_id_(tab_id),
       observer_(observer),
       shield_(std::move(shield)),
-      current_zoom_level_(explorer::policy::zoomFactorToCefLevel(default_zoom_factor)) {}
+      current_zoom_level_(explorer::policy::zoomFactorToCefLevel(default_zoom_factor)),
+      popup_factory_(std::move(popup_factory)),
+      popup_aborted_cb_(std::move(popup_aborted_cb)) {}
 
 bool ExplorerCefClient::OnProcessMessageReceived(CefRefPtr<CefBrowser> /*browser*/,
                                                  CefRefPtr<CefFrame> /*frame*/,
@@ -185,24 +237,201 @@ void ExplorerCefClient::OnAfterCreated(CefRefPtr<CefBrowser> browser) {
 
 bool ExplorerCefClient::OnBeforePopup(CefRefPtr<CefBrowser> /*browser*/,
                                       CefRefPtr<CefFrame> /*frame*/,
-                                      int /*popup_id*/,
+                                      int popup_id,
                                       const CefString& target_url,
                                       const CefString& /*target_frame_name*/,
-                                      cef_window_open_disposition_t /*target_disposition*/,
-                                      bool /*user_gesture*/,
+                                      cef_window_open_disposition_t target_disposition,
+                                      bool user_gesture,
                                       const CefPopupFeatures& /*popupFeatures*/,
                                       CefWindowInfo& /*windowInfo*/,
-                                      CefRefPtr<CefClient>& /*client*/,
-                                      CefBrowserSettings& /*settings*/,
+                                      CefRefPtr<CefClient>& client,
+                                      CefBrowserSettings& settings,
                                       CefRefPtr<CefDictionaryValue>& /*extra_info*/,
                                       bool* /*no_javascript_access*/) {
     CEF_REQUIRE_UI_THREAD();
+    if (!observer_) return true;
+
     std::string url = target_url.ToString();
-    if (observer_ && !url.empty()) {
-        observer_->onTabPopupRequested(url);
-        return true;  // Open cleanly in a new Explorer tab instead of an unmanaged popup
+    const bool is_http = isHttpOrHttpsUrl(url);
+    const bool is_blank = url.empty() || url == "about:blank";
+
+    // Security: never let web content open privileged/dangerous schemes (file://, chrome://, javascript:, data:).
+    if (!is_http && !is_blank) {
+        return true;
     }
-    return false;
+
+    // Block unsolicited script-triggered popups (user_gesture == false) unless explicitly allowed for this origin.
+    // Explicit user clicks (e.g. `<a target="_blank">` on Amazon search results, Ctrl+Click, user-clicked window.open)
+    // are ALWAYS permitted!
+    if (!user_gesture && !observer_->onTabAllowUnsolicitedPopup(tab_id_, url)) {
+        return true;
+    }
+
+    const TabOpenMode mode = (target_disposition == CEF_WOD_NEW_BACKGROUND_TAB)
+                                 ? TabOpenMode::BackgroundTab
+                                 : TabOpenMode::ForegroundTab;
+
+    // Fast, clean tab open for standard `<a target="_blank">` & new-tab link navigations.
+    if (is_http && target_disposition != CEF_WOD_NEW_POPUP) {
+        observer_->onTabOpenUrlRequested(tab_id_, url, mode, user_gesture);
+        return true;
+    }
+
+    // Script popups (`window.open('', '_blank'); w.location = ...` or OAuth/payment `CEF_WOD_NEW_POPUP`)
+    // need an intact `window.opener` relationship: attach a fresh ExplorerCefClient and let
+    // ContentBrowserViewDelegate::OnPopupBrowserViewCreated adopt the popup as an Explorer tab.
+    if (popup_factory_) {
+        if (auto popup_client = popup_factory_(tab_id_, popup_id, url, mode, settings)) {
+            client = popup_client;
+            return false;
+        }
+    }
+
+    if (is_http) {
+        observer_->onTabOpenUrlRequested(tab_id_, url, mode, user_gesture);
+    }
+    return true;
+}
+
+void ExplorerCefClient::OnBeforePopupAborted(CefRefPtr<CefBrowser> /*browser*/, int popup_id) {
+    CEF_REQUIRE_UI_THREAD();
+    if (popup_aborted_cb_) {
+        popup_aborted_cb_(tab_id_, popup_id);
+    }
+}
+
+void ExplorerCefClient::OnBeforeContextMenu(CefRefPtr<CefBrowser> /*browser*/,
+                                            CefRefPtr<CefFrame> /*frame*/,
+                                            CefRefPtr<CefContextMenuParams> params,
+                                            CefRefPtr<CefMenuModel> model) {
+    CEF_REQUIRE_UI_THREAD();
+    if (!params || !model) return;
+
+    const auto type_flags = params->GetTypeFlags();
+    const std::string link_url = params->GetLinkUrl().ToString();
+    const std::string source_url = params->GetSourceUrl().ToString();
+    std::string selection = params->GetSelectionText().ToString();
+    while (!selection.empty() && std::isspace(static_cast<unsigned char>(selection.front()))) {
+        selection.erase(selection.begin());
+    }
+    while (!selection.empty() && std::isspace(static_cast<unsigned char>(selection.back()))) {
+        selection.pop_back();
+    }
+
+    int insert_idx = 0;
+    bool added_top_group = false;
+
+    if ((type_flags & CM_TYPEFLAG_LINK) != 0 && isHttpOrHttpsUrl(link_url)) {
+        model->InsertItemAt(insert_idx++, kMenuOpenLinkBgTab, "Open Link in New Tab");
+        model->InsertItemAt(insert_idx++, kMenuOpenLinkFgTab, "Open Link in Foreground Tab");
+        model->InsertItemAt(insert_idx++, kMenuCopyLinkUrl, "Copy Link Address");
+        added_top_group = true;
+    }
+
+    if ((type_flags & CM_TYPEFLAG_MEDIA) != 0 && !source_url.empty()) {
+        if (added_top_group) {
+            model->InsertSeparatorAt(insert_idx++);
+        }
+        const bool is_img = (params->GetMediaType() == CM_MEDIATYPE_IMAGE);
+        if (isHttpOrHttpsUrl(source_url)) {
+            model->InsertItemAt(insert_idx++, kMenuOpenMediaTab,
+                                is_img ? "Open Image in New Tab" : "Open Media in New Tab");
+        }
+        model->InsertItemAt(insert_idx++, kMenuCopyMediaUrl,
+                            is_img ? "Copy Image Address" : "Copy Media Address");
+        added_top_group = true;
+    }
+
+    if (!selection.empty()) {
+        if (added_top_group) {
+            model->InsertSeparatorAt(insert_idx++);
+        }
+        std::string preview = selection;
+        for (char& c : preview) {
+            if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+        }
+        if (preview.size() > 36) {
+            preview.resize(36);
+            preview += "...";
+        }
+        model->InsertItemAt(insert_idx++, kMenuSearchSelection, "Search Google for \"" + preview + "\"");
+        added_top_group = true;
+    }
+
+    if (added_top_group && model->GetCount() > static_cast<size_t>(insert_idx)) {
+        model->InsertSeparatorAt(insert_idx++);
+    }
+
+    if (model->GetIndexOf(MENU_ID_RELOAD) < 0 && !params->IsEditable()) {
+        int back_idx = model->GetIndexOf(MENU_ID_FORWARD);
+        if (back_idx >= 0) {
+            model->InsertItemAt(static_cast<size_t>(back_idx + 1), MENU_ID_RELOAD, "Reload");
+        }
+    }
+
+    if (model->GetCount() > 0) {
+        model->AddSeparator();
+    }
+    model->AddItem(kMenuInspectElement, "Inspect Element");
+}
+
+bool ExplorerCefClient::OnContextMenuCommand(CefRefPtr<CefBrowser> /*browser*/,
+                                             CefRefPtr<CefFrame> /*frame*/,
+                                             CefRefPtr<CefContextMenuParams> params,
+                                             int command_id,
+                                             EventFlags /*event_flags*/) {
+    CEF_REQUIRE_UI_THREAD();
+    if (!observer_ || !params) return false;
+
+    switch (command_id) {
+        case kMenuOpenLinkBgTab: {
+            std::string url = params->GetLinkUrl().ToString();
+            if (isHttpOrHttpsUrl(url)) {
+                observer_->onTabOpenUrlRequested(tab_id_, url, TabOpenMode::BackgroundTab, true);
+            }
+            return true;
+        }
+        case kMenuOpenLinkFgTab: {
+            std::string url = params->GetLinkUrl().ToString();
+            if (isHttpOrHttpsUrl(url)) {
+                observer_->onTabOpenUrlRequested(tab_id_, url, TabOpenMode::ForegroundTab, true);
+            }
+            return true;
+        }
+        case kMenuCopyLinkUrl: {
+            std::string url = params->GetUnfilteredLinkUrl().ToString();
+            if (url.empty()) url = params->GetLinkUrl().ToString();
+            if (!url.empty()) observer_->onTabCopyTextRequested(url);
+            return true;
+        }
+        case kMenuOpenMediaTab: {
+            std::string url = params->GetSourceUrl().ToString();
+            if (isHttpOrHttpsUrl(url)) {
+                observer_->onTabOpenUrlRequested(tab_id_, url, TabOpenMode::BackgroundTab, true);
+            }
+            return true;
+        }
+        case kMenuCopyMediaUrl: {
+            std::string url = params->GetSourceUrl().ToString();
+            if (!url.empty()) observer_->onTabCopyTextRequested(url);
+            return true;
+        }
+        case kMenuSearchSelection: {
+            std::string sel = params->GetSelectionText().ToString();
+            if (!sel.empty()) {
+                std::string search_url = explorer::policy::normalizeOmnibarInput(sel);
+                if (isHttpOrHttpsUrl(search_url)) {
+                    observer_->onTabOpenUrlRequested(tab_id_, search_url, TabOpenMode::ForegroundTab, true);
+                }
+            }
+            return true;
+        }
+        case kMenuInspectElement:
+            observer_->onTabInspectElementRequested(tab_id_, params->GetXCoord(), params->GetYCoord());
+            return true;
+        default:
+            return false;
+    }
 }
 
 bool ExplorerCefClient::DoClose(CefRefPtr<CefBrowser> /*browser*/) {
@@ -270,16 +499,11 @@ void ExplorerCefClient::OnFullscreenModeChange(CefRefPtr<CefBrowser> /*browser*/
     }
 }
 
-void ExplorerCefClient::OnLoadingStateChange(CefRefPtr<CefBrowser> browser,
+void ExplorerCefClient::OnLoadingStateChange(CefRefPtr<CefBrowser> /*browser*/,
                                              bool isLoading,
                                              bool canGoBack,
                                              bool canGoForward) {
     CEF_REQUIRE_UI_THREAD();
-    if (browser && browser->GetHost()) {
-        if (std::abs(browser->GetHost()->GetZoomLevel() - current_zoom_level_) > 1e-4) {
-            browser->GetHost()->SetZoomLevel(current_zoom_level_);
-        }
-    }
     if (observer_) {
         observer_->onTabLoadingChanged(tab_id_, isLoading, canGoBack, canGoForward);
     }
@@ -402,16 +626,32 @@ bool ExplorerCefClient::OnOpenURLFromTab(CefRefPtr<CefBrowser> /*browser*/,
                                          CefRefPtr<CefFrame> /*frame*/,
                                          const CefString& target_url,
                                          cef_window_open_disposition_t target_disposition,
-                                         bool /*user_gesture*/) {
+                                         bool user_gesture) {
     CEF_REQUIRE_UI_THREAD();
-    if (observer_ &&
+    if (!observer_) return false;
+
+    const bool wants_new_tab =
         (target_disposition == CEF_WOD_NEW_BACKGROUND_TAB ||
          target_disposition == CEF_WOD_NEW_FOREGROUND_TAB ||
-         target_disposition == CEF_WOD_NEW_WINDOW)) {
-        observer_->onTabPopupRequested(target_url.ToString());
+         target_disposition == CEF_WOD_NEW_WINDOW ||
+         target_disposition == CEF_WOD_NEW_POPUP ||
+         target_disposition == CEF_WOD_OFF_THE_RECORD);
+    if (!wants_new_tab) {
+        return false;
+    }
+
+    std::string url = target_url.ToString();
+    if (!isHttpOrHttpsUrl(url)) {
+        return true;  // Block non-http/https new-tab navigations from web content
+    }
+    if (!user_gesture && !observer_->onTabAllowUnsolicitedPopup(tab_id_, url)) {
         return true;
     }
-    return false;
+    const TabOpenMode mode = (target_disposition == CEF_WOD_NEW_BACKGROUND_TAB)
+                                 ? TabOpenMode::BackgroundTab
+                                 : TabOpenMode::ForegroundTab;
+    observer_->onTabOpenUrlRequested(tab_id_, url, mode, user_gesture);
+    return true;
 }
 
 CefRefPtr<CefResourceRequestHandler> ExplorerCefClient::GetResourceRequestHandler(
@@ -429,7 +669,7 @@ CefRefPtr<CefResourceRequestHandler> ExplorerCefClient::GetResourceRequestHandle
 }
 
 CefResourceRequestHandler::ReturnValue ExplorerCefClient::OnBeforeResourceLoad(
-    CefRefPtr<CefBrowser> /*browser*/,
+    CefRefPtr<CefBrowser> browser,
     CefRefPtr<CefFrame> frame,
     CefRefPtr<CefRequest> request,
     CefRefPtr<CefCallback> /*callback*/) {
@@ -438,7 +678,7 @@ CefResourceRequestHandler::ReturnValue ExplorerCefClient::OnBeforeResourceLoad(
     }
     std::string url = request->GetURL().ToString();
     // Fast-path non-network schemes (data:, blob:, about:, chrome:) — skip shield FFI & header work.
-    if (url.rfind("https://", 0) != 0 && url.rfind("http://", 0) != 0) {
+    if (!isHttpOrHttpsUrl(url)) {
         return RV_CONTINUE;
     }
 
@@ -450,7 +690,14 @@ CefResourceRequestHandler::ReturnValue ExplorerCefClient::OnBeforeResourceLoad(
             if (frame) {
                 initiator = frame->GetURL().ToString();
             }
-            if (initiator.empty()) {
+            // Sandboxed `about:blank` / `about:srcdoc` subframes inherit the main frame's origin
+            // so `$domain=` and `@@` exception rules match accurately (skip redundant lookup on main frame).
+            if (!isHttpOrHttpsUrl(initiator) && browser && (!frame || !frame->IsMain())) {
+                if (auto main_frame = browser->GetMainFrame()) {
+                    initiator = main_frame->GetURL().ToString();
+                }
+            }
+            if (!isHttpOrHttpsUrl(initiator)) {
                 initiator = request->GetReferrerURL().ToString();
             }
             auto decision = shield_->evaluate(url, initiator, kind);

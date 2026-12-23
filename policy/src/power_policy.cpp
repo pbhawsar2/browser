@@ -39,7 +39,10 @@ double PowerPolicyEngine::targetRefreshHz() const {
 }
 
 unsigned long PowerPolicyEngine::timerSlackNs() const {
-    return isBatteryMode() ? 2'000'000UL : 50'000UL;
+    // Keep 50 us (Linux standard) on both AC and battery so 144 Hz VSync (6.94 ms) and touchpad
+    // scrolling never suffer +2 ms kernel timer-wakeup jitter; background tabs are coalesced via
+    // Chromium's IntensiveWakeUpThrottling and ToggleFreezingOnBatterySaverMode instead.
+    return 50'000UL;
 }
 
 int PowerPolicyEngine::telemetryIntervalMs(bool hud_open) const {

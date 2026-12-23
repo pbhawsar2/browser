@@ -71,7 +71,14 @@ public:
     void onTabProgressChanged(uint64_t tab_id, double progress) override;
     void onTabLoadingChanged(uint64_t tab_id, bool is_loading, bool can_back, bool can_fwd) override;
     void onTabFullscreenChanged(uint64_t tab_id, bool fullscreen) override;
-    void onTabPopupRequested(const std::string& url) override;
+    void onTabOpenUrlRequested(uint64_t opener_tab_id,
+                               const std::string& url,
+                               explorer::engine::TabOpenMode mode,
+                               bool user_gesture) override;
+    bool onTabAllowUnsolicitedPopup(uint64_t opener_tab_id,
+                                    const std::string& target_url) override;
+    void onTabCopyTextRequested(const std::string& text) override;
+    void onTabInspectElementRequested(uint64_t tab_id, int x, int y) override;
     void onTabRendererPid(uint64_t tab_id, pid_t pid) override;
     void onTabShortcut(explorer::engine::ShortcutAction action) override;
     void onTabDownloadUpdated(const explorer::engine::DownloadRecord& record) override;
@@ -118,12 +125,24 @@ public:
     void onDebouncedSessionSave();
     void finishRetireTab(uint64_t tab_id);
 
+    // CEF native popup tab adoption (preserves window.opener for OAuth / payment / about:blank script popups)
+    CefRefPtr<CefClient> preparePopupTabClient(uint64_t opener_tab_id,
+                                               int popup_id,
+                                               const std::string& target_url,
+                                               explorer::engine::TabOpenMode mode,
+                                               CefBrowserSettings& settings);
+    void abortPendingPopup(uint64_t opener_tab_id, int popup_id);
+    bool adoptPopupBrowserView(CefRefPtr<CefBrowserView> popup_view);
+
 private:
     struct TabEntry {
         uint64_t id = 0;
+        uint64_t opener_id = 0;
         std::string url;
         std::string title = "New Tab";
         std::string favicon;
+        std::string last_blocked_popup_url;
+        uint32_t blocked_popup_count = 0;
         double progress = 0.0;
         double zoom_factor = 1.00;
         bool loading = false;
@@ -132,11 +151,23 @@ private:
         bool playing_media = false;
         bool mic_active = false;
         bool cam_active = false;
+        bool is_hidden = true;
         CefRefPtr<explorer::engine::ExplorerCefClient> client;
         CefRefPtr<CefBrowserView> view;
     };
 
-    void openNewTab(const std::string& url, bool activate);
+    struct PendingPopupTab {
+        uint64_t tab_id = 0;
+        uint64_t opener_tab_id = 0;
+        int popup_id = 0;
+        std::string initial_url;
+        explorer::engine::TabOpenMode mode = explorer::engine::TabOpenMode::ForegroundTab;
+        CefRefPtr<explorer::engine::ExplorerCefClient> client;
+    };
+
+    void openNewTab(const std::string& url, bool activate, uint64_t opener_tab_id = 0);
+    size_t computeTabInsertIndex(uint64_t opener_tab_id) const;
+    CefRefPtr<explorer::engine::ExplorerCefClient> makeTabClient(uint64_t tab_id);
     void activateTab(uint64_t tab_id);
     void activateTabByIndex(size_t index);
     void closeTab(uint64_t tab_id);
@@ -146,6 +177,9 @@ private:
     void pushChromeTelemetry();
     void pushChromeProgress(bool loading, double progress);
     void pushHudState(const explorer::hal::TelemetrySnapshot& snap);
+    std::string formatChromePillText() const;
+    size_t cachedSiteCredsCount(const std::string& url);
+    void invalidateSiteCredsCache();
     void updateChromeLayout(bool force = false);
     void requestWindowFullscreen(bool fullscreen);
     void flushPendingFullscreenLayout(uint64_t seq);
@@ -195,6 +229,7 @@ private:
     CefRefPtr<CefOverlayController> hud_overlay_;
 
     std::vector<TabEntry> tabs_;
+    std::vector<PendingPopupTab> pending_popups_;
     std::vector<std::string> closed_tab_urls_;
     std::unordered_map<uint64_t, TabEntry> retiring_tabs_;
     std::unordered_map<pid_t, bool> pending_pid_throttles_;
@@ -210,6 +245,9 @@ private:
     std::string last_telemetry_sig_;
     std::string last_hud_sig_;
     std::string last_window_title_;
+    std::string cached_creds_url_;
+    size_t cached_creds_count_ = 0;
+    bool creds_cache_valid_ = false;
 
     uint64_t active_tab_id_ = 0;
     uint64_t next_tab_id_ = 1;

@@ -64,6 +64,7 @@ struct TelemetrySnapshot {
     std::optional<uint32_t> fan_rpm;
     std::vector<uint32_t> fan_rpms;
     std::optional<std::string> dgpu_state;
+    std::optional<std::string> platform_profile;
 };
 
 }  // namespace explorer::hal

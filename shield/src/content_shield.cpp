@@ -20,6 +20,7 @@ extern char** environ;
 extern "C" {
 void* explorer_brave_shield_new(const char* rules_utf8);
 void* explorer_brave_shield_new_from_dat(const unsigned char* dat_ptr, size_t dat_len, size_t rule_count);
+int explorer_brave_shield_reload_from_dat(void* handle, const unsigned char* dat_ptr, size_t dat_len, size_t rule_count);
 int explorer_brave_shield_write_dat(const void* handle, const char* path_utf8);
 size_t explorer_brave_shield_reload(void* handle, const char* rules_utf8);
 size_t explorer_brave_shield_rule_count(const void* handle);
@@ -207,8 +208,57 @@ void BraveAdblockShield::saveBinaryCache(size_t rule_count, const std::string& f
     fs::rename(meta_tmp, meta_path, ec);
 }
 
-BraveAdblockShield::BraveAdblockShield(fs::path filters_dir, bool enabled)
+void BraveAdblockShield::loadDiskFiltersIntoHandle() {
+    if (filters_dir_.empty() || !handle_ || shutting_down_.load()) return;
+    const std::string fp = computeFilterFingerprint();
+    if (fp.find('|') == std::string::npos) {
+        // No external .txt filter lists present; built-in engine is already active.
+        return;
+    }
+
+    fs::path meta_path = filters_dir_ / "engine.meta";
+    fs::path dat_path = filters_dir_ / "engine.dat";
+    std::ifstream meta_in(meta_path);
+    std::string cnt_line, fp_line;
+    if (meta_in.is_open() && std::getline(meta_in, cnt_line) && std::getline(meta_in, fp_line) && fp_line == fp) {
+        size_t cached_count = 0;
+        try { cached_count = std::stoull(cnt_line); } catch (...) { cached_count = 0; }
+        std::ifstream dat_in(dat_path, std::ios::binary | std::ios::ate);
+        if (cached_count > 0 && dat_in.is_open()) {
+            auto sz = dat_in.tellg();
+            if (sz > 0 && sz < 64 * 1024 * 1024) {
+                dat_in.seekg(0, std::ios::beg);
+                std::vector<unsigned char> bytes(static_cast<size_t>(sz));
+                if (dat_in.read(reinterpret_cast<char*>(bytes.data()), sz) && !shutting_down_.load()) {
+                    if (explorer_brave_shield_reload_from_dat(handle_, bytes.data(), bytes.size(), cached_count) == 1) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    if (shutting_down_.load()) return;
+    std::string combined = loadCombinedRules();
+    if (shutting_down_.load()) return;
+    size_t rcount = explorer_brave_shield_reload(handle_, combined.c_str());
+    if (rcount > 0 && !shutting_down_.load()) {
+        saveBinaryCache(rcount, fp);
+    }
+}
+
+BraveAdblockShield::BraveAdblockShield(fs::path filters_dir, bool enabled, bool async_disk_load)
     : filters_dir_(std::move(filters_dir)), enabled_(enabled) {
+    if (async_disk_load && !filters_dir_.empty()) {
+        // Zero-blocking cold start: spin up the tiny ~55-rule built-in engine immediately (~0.5ms),
+        // then deserialize the ~6 MiB engine.dat cache in parallel while CefInitialize() boots Chromium!
+        handle_ = explorer_brave_shield_new(kBuiltinRules);
+        if (handle_) {
+            init_thread_ = std::thread([this]() { loadDiskFiltersIntoHandle(); });
+        }
+        return;
+    }
+
     const std::string fp = computeFilterFingerprint();
     // Fast path: load precompiled binary `.dat` engine (~5-15ms) if fingerprint matches.
     if (!filters_dir_.empty()) {
@@ -284,12 +334,19 @@ BraveAdblockShield::~BraveAdblockShield() {
     if (curl_pid > 1) {
         ::kill(curl_pid, SIGTERM);
     }
+    std::thread init_worker;
     std::thread worker;
     {
         std::lock_guard<std::mutex> lock(update_mu_);
+        if (init_thread_.joinable()) {
+            init_worker = std::move(init_thread_);
+        }
         if (update_thread_.joinable()) {
             worker = std::move(update_thread_);
         }
+    }
+    if (init_worker.joinable()) {
+        init_worker.join();
     }
     if (worker.joinable()) {
         worker.join();
@@ -304,10 +361,15 @@ std::string BraveAdblockShield::loadCombinedRules() const {
     std::ostringstream out;
     out << kBuiltinRules << "\n";
     if (!filters_dir_.empty()) {
+        std::vector<fs::path> txt_files;
         std::error_code ec;
         for (const auto& entry : fs::directory_iterator(filters_dir_, ec)) {
-            if (!entry.is_regular_file() || entry.path().extension() != ".txt") continue;
-            std::ifstream in(entry.path());
+            if (!entry.is_regular_file(ec) || entry.path().extension() != ".txt") continue;
+            txt_files.push_back(entry.path());
+        }
+        std::sort(txt_files.begin(), txt_files.end());
+        for (const auto& p : txt_files) {
+            std::ifstream in(p);
             if (in.is_open()) {
                 out << "\n" << in.rdbuf() << "\n";
             }
@@ -358,10 +420,18 @@ void BraveAdblockShield::updateFilterListsAsync(std::function<void(bool, size_t)
             if (on_done) on_done(false, ruleCount());
             return;
         }
+        std::thread prev_init;
+        if (init_thread_.joinable()) {
+            prev_init = std::move(init_thread_);
+        }
         if (update_thread_.joinable()) {
             prev_worker = std::move(update_thread_);
         }
-        update_thread_ = std::thread([this, cb = std::move(on_done)]() {
+        update_thread_ = std::thread([this, cb = std::move(on_done),
+                                      init_w = std::move(prev_init)]() mutable {
+            if (init_w.joinable()) {
+                init_w.join();
+            }
             std::error_code ec;
             fs::create_directories(filters_dir_, ec);
 

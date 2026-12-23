@@ -41,6 +41,7 @@ rm -f "$PREFIX/bin/explorer" \
       "$CEF_DIR/Release/explorer-v2" \
       "$CEF_DIR/Release/explorer-icon.png" \
       "$PREFIX/share/applications/explorer.desktop" \
+      "$HOME/Desktop/Explorer.desktop" \
       "$PREFIX/share/applications/explorer-v2.desktop" \
       "$PREFIX/share/applications/io.explorer.BrowserV2.desktop" \
       "$PREFIX/share/applications/"explorer-app-*.desktop \

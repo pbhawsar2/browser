@@ -183,6 +183,9 @@ inline std::string topChromeHtmlDataUrl() {
   .mini-pill.media { border-color: rgba(248,113,113,0.52); background: rgba(248,113,113,0.16); color: #FCA5A5; display: none; }
   html[data-theme="light"] .mini-pill.media { color: #B91C1C; }
   .mini-pill.media.show { display: inline-flex; }
+  .mini-pill.popup { border-color: rgba(251,191,36,0.52); background: rgba(251,191,36,0.16); color: #FDE68A; display: none; }
+  html[data-theme="light"] .mini-pill.popup { color: #B45309; border-color: rgba(217,119,6,0.45); background: rgba(245,158,11,0.14); }
+  .mini-pill.popup.show { display: inline-flex; }
 
   .zoom-pill {
     height: 26px; border-radius: 999px; flex-shrink: 0;
@@ -222,10 +225,10 @@ inline std::string topChromeHtmlDataUrl() {
   .progress-bar {
     position: absolute; left: 0; bottom: 0; height: 2px; width: 100%;
     background: linear-gradient(90deg, #38BDF8, #7DD3FC);
-    transform-origin: left center; transform: scaleX(0); will-change: transform, opacity;
+    transform-origin: left center; transform: scaleX(0);
     opacity: 0; transition: transform 110ms linear, opacity 160ms ease; pointer-events: none;
   }
-  .progress-bar.active { opacity: 1; }
+  .progress-bar.active { opacity: 1; will-change: transform, opacity; }
 
   /* ---- Auto-Hiding 38px Horizontal Tab Bar ---- */
   .tab-bar {
@@ -277,23 +280,47 @@ inline std::string topChromeHtmlDataUrl() {
   button.find-btn svg { width: 14px; height: 14px; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; fill: none; display: block; }
   button.find-btn:hover { background: var(--bg-card-hover); border-color: var(--cyan); color: #FFF; }
   button.find-btn.close:hover { background: #36151E; border-color: var(--coral); color: #FECACA; }
-  html[data-theme="light"], html[data-theme="light"] body {
-    background: #F8FAFC; color: #0F172A; border-color: rgba(15, 23, 42, 0.22);
+
+  /* ---- Light Theme Overrides for Top Bezel, Tab Bar & Find Bar ---- */
+  html[data-theme="light"] button.card-btn:hover:not(:disabled) {
+    background: var(--bg-card-hover); border-color: rgba(2, 132, 199, 0.72); color: #0F172A;
   }
-  html[data-theme="light"] .card, html[data-theme="light"] .list-item {
-    background: #FFFFFF; border-color: #CBD5E1; color: #0F172A;
+  html[data-theme="light"] button.card-btn:active:not(:disabled) {
+    background: var(--bg-card-active); border-color: var(--cyan); color: #0369A1;
   }
-  html[data-theme="light"] .lbl, html[data-theme="light"] .toggle-row, html[data-theme="light"] .item-name, html[data-theme="light"] .val {
-    color: #0F172A;
+  html[data-theme="light"] button.card-btn:disabled {
+    background: #F1F5F9; border-color: rgba(203, 213, 225, 0.8); color: rgba(100, 116, 139, 0.45);
   }
-  html[data-theme="light"] .item-sub, html[data-theme="light"] .card-title { color: #475569; }
-  html[data-theme="light"] .val.cyan, html[data-theme="light"] .item-stat { color: #0284C7; }
-  html[data-theme="light"] .val.ok { color: #059669; }
-  html[data-theme="light"] .tab { color: #475569; }
-  html[data-theme="light"] .tab.active { background: #E0F2FE; border-color: #0284C7; color: #0F172A; }
-  html[data-theme="light"] input.field { background: #F1F5F9; border-color: #CBD5E1; color: #0F172A; }
-  html[data-theme="light"] .btn { background: rgba(2,132,199,0.12); border-color: rgba(2,132,199,0.45); color: #0369A1; }
-  html[data-theme="light"] .btn.danger { background: rgba(220,38,38,0.12); border-color: rgba(220,38,38,0.45); color: #B91C1C; }
+  html[data-theme="light"] button.card-btn.win-close:hover {
+    background: #FEE2E2; border-color: var(--coral); color: #B91C1C;
+  }
+  html[data-theme="light"] .url-box { border-color: #CBD5E1; }
+  html[data-theme="light"] .url-box:focus-within { border-color: rgba(2, 132, 199, 0.85); }
+  html[data-theme="light"] .zoom-pill { border-color: #CBD5E1; background: #F1F5F9; }
+  html[data-theme="light"] .zoom-pill button { color: #1E293B; }
+  html[data-theme="light"] .zoom-pill button:hover { background: rgba(2, 132, 199, 0.16); color: #0F172A; }
+  html[data-theme="light"] .zoom-pill #btn-zoom-reset { color: #0369A1; border-color: rgba(15, 23, 42, 0.14); }
+  html[data-theme="light"] button.power-pill.zero-fan {
+    background: rgba(5, 150, 105, 0.12); border-color: rgba(5, 150, 105, 0.45); color: #047857;
+  }
+  html[data-theme="light"] button.power-pill.zero-fan:hover { background: rgba(5, 150, 105, 0.22); color: #065F46; }
+  html[data-theme="light"] button.power-pill.ac-turbo {
+    background: rgba(2, 132, 199, 0.12); border-color: rgba(2, 132, 199, 0.45); color: #0369A1;
+  }
+  html[data-theme="light"] button.power-pill.ac-turbo:hover { background: rgba(2, 132, 199, 0.22); color: #075985; }
+  html[data-theme="light"] .tab-bar { background: #E2E8F0; border-bottom-color: #CBD5E1; }
+  html[data-theme="light"] .tab-pill { background: #F8FAFC; border-color: #CBD5E1; }
+  html[data-theme="light"] .tab-pill:hover { background: #FFFFFF; border-color: #94A3B8; }
+  html[data-theme="light"] .tab-pill.active { background: #FFFFFF; border-color: #0284C7; }
+  html[data-theme="light"] .tab-title { color: #334155; }
+  html[data-theme="light"] .tab-pill.active .tab-title { color: #0F172A; }
+  html[data-theme="light"] .tab-close { color: #64748B; }
+  html[data-theme="light"] .tab-close:hover { background: rgba(220, 38, 38, 0.16); color: #B91C1C; }
+  html[data-theme="light"] .find-bar { background: #F1F5F9; border-bottom-color: #CBD5E1; }
+  html[data-theme="light"] #find-input { background: #FFFFFF; border-color: #CBD5E1; color: #0F172A; }
+  html[data-theme="light"] button.find-btn { color: #1E293B; }
+  html[data-theme="light"] button.find-btn:hover { color: #0F172A; }
+  html[data-theme="light"] button.find-btn.close:hover { background: #FEE2E2; color: #B91C1C; }
 </style>
 </head>
 <body>
@@ -320,6 +347,7 @@ inline std::string topChromeHtmlDataUrl() {
         </span>
         <input id="url-input" type="text" spellcheck="false" autocomplete="off" placeholder="Search Google or enter URL...">
         <button class="mini-pill media" id="btn-media-active" title="Active Microphone/Camera Access (click to manage permissions)">Mic</button>
+        <button class="mini-pill popup" id="btn-popup-blocked" title="Auto-popup blocked (click to open)">Popup</button>
         <button class="mini-pill key" id="btn-key" title="Saved Encrypted Passwords">Key</button>
         <div class="zoom-pill" title="Page Zoom (Ctrl - / Ctrl 0 / Ctrl +)">
           <button type="button" id="btn-zoom-out" title="Zoom Out -10% (Ctrl -)">−</button>
@@ -390,6 +418,7 @@ inline std::string topChromeHtmlDataUrl() {
   const progressBar = document.getElementById('progress-bar');
 
   let lastTabsSig = '';
+  let lastActiveTabId = null;
   let lastLoading = null;
   let lastIsHttps = null;
 
@@ -402,6 +431,7 @@ inline std::string topChromeHtmlDataUrl() {
   document.getElementById('btn-key').onclick = () => send('open_panel', 'vault');
   document.getElementById('url-icon').onclick = () => send('open_panel', 'apps');
   document.getElementById('btn-media-active').onclick = () => send('open_panel', 'apps');
+  document.getElementById('btn-popup-blocked').onclick = () => send('open_blocked_popup');
   document.getElementById('btn-zoom-out').onclick = () => send('zoom_out');
   document.getElementById('btn-zoom-reset').onclick = () => send('zoom_reset');
   document.getElementById('btn-zoom-in').onclick = () => send('zoom_in');
@@ -416,6 +446,16 @@ inline std::string topChromeHtmlDataUrl() {
     if (e.target.closest('button, input, .url-box')) return;
     send('win_max');
   };
+  tabBar.ondblclick = (e) => {
+    if (e.target.closest('.tab-pill')) return;
+    send('new_tab');
+  };
+  tabBar.addEventListener('wheel', (e) => {
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      tabBar.scrollLeft += e.deltaY;
+      e.preventDefault();
+    }
+  }, { passive: false });
 
   urlInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); send('navigate', urlInput.value); urlInput.blur(); }
@@ -492,6 +532,13 @@ inline std::string topChromeHtmlDataUrl() {
       mediaBtn.textContent = s.mediaAccess || 'Mic';
     }
 
+    const popupBtn = document.getElementById('btn-popup-blocked');
+    if (popupBtn) {
+      const bp = s.blockedPopups || 0;
+      popupBtn.className = 'mini-pill popup' + (bp > 0 ? ' show' : '');
+      popupBtn.textContent = bp > 1 ? ('Popups (' + bp + ')') : 'Popup';
+    }
+
     const keyBtn = document.getElementById('btn-key');
     keyBtn.className = 'mini-pill key' + ((s.siteCreds > 0 || s.hasPendingLogin) ? ' show' : '');
     keyBtn.textContent = s.hasPendingLogin ? 'Save Login' : ('Key (' + s.siteCreds + ')');
@@ -519,6 +566,8 @@ inline std::string topChromeHtmlDataUrl() {
         for (const [id, el] of existing) {
           if (!activeIds.has(id)) el.remove();
         }
+        let activePillToScroll = null;
+        let currentActiveTabId = null;
         for (let i = 0; i < s.tabs.length; ++i) {
           const t = s.tabs[i];
           const idStr = String(t.id);
@@ -528,8 +577,13 @@ inline std::string topChromeHtmlDataUrl() {
             pill = document.createElement('div');
             pill.dataset.tabId = idStr;
             pill.dataset.fav = '';
-            pill.onmousedown = (ev) => { if (ev.button === 1) { ev.preventDefault(); send('close_tab', t.id); } };
-            pill.onclick = (ev) => { if (!ev.target.closest('.tab-close')) send('activate_tab', t.id); };
+            pill.onmousedown = (ev) => {
+              if (ev.button === 1) { ev.preventDefault(); send('close_tab', t.id); }
+              else if (ev.button === 0 && !ev.target.closest('.tab-close')) { send('activate_tab', t.id); }
+            };
+            pill.onclick = (ev) => {
+              if (ev.detail === 0 && !ev.target.closest('.tab-close')) send('activate_tab', t.id);
+            };
             const iconSlot = document.createElement('span');
             iconSlot.className = 'tab-dot';
             pill.appendChild(iconSlot);
@@ -560,12 +614,26 @@ inline std::string topChromeHtmlDataUrl() {
             pill.firstElementChild.style.opacity = t.active ? '1' : '0.4';
           }
           const titleEl = pill.querySelector('.tab-title');
-          if (titleEl && titleEl.textContent !== (t.title || 'New Tab')) {
-            titleEl.textContent = t.title || 'New Tab';
+          const cleanTitle = t.title || 'New Tab';
+          if (titleEl && titleEl.textContent !== cleanTitle) {
+            titleEl.textContent = cleanTitle;
+          }
+          if (pill.title !== cleanTitle) {
+            pill.title = cleanTitle;
           }
           if (tabBar.children[i] !== pill) {
             tabBar.insertBefore(pill, tabBar.children[i] || null);
           }
+          if (t.active) {
+            currentActiveTabId = t.id;
+            if (t.id !== lastActiveTabId) {
+              activePillToScroll = pill;
+            }
+          }
+        }
+        lastActiveTabId = currentActiveTabId;
+        if (activePillToScroll) {
+          activePillToScroll.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         }
       }
     }
@@ -750,7 +818,7 @@ inline std::string powerHudHtmlDataUrl() {
       </div>
 
       <div class="card">
-        <div class="card-title">Power, Display &amp; Zoom Governor</div>
+        <div class="card-title">Browser Display, Zoom &amp; OS Guard</div>
         <div class="row">
           <span class="lbl">Page Zoom</span>
           <div style="display:flex; align-items:center; gap:6px;">
@@ -764,14 +832,8 @@ inline std::string powerHudHtmlDataUrl() {
           <span class="lbl">Theme Appearance</span>
           <button class="btn sm" id="btn-theme-mode" type="button" onclick="send('cycle_theme')" title="Cycle System Auto / Dark / Light Theme">System (Dark)</button>
         </div>
-        <div class="toggle-row" onclick="send('toggle_turbo')">
-          <span>AC Turbo Performance Hold (PPD)</span>
-          <button class="sw" id="sw-turbo" type="button"></button>
-        </div>
-        <div class="toggle-row" onclick="send('toggle_cinema60')">
-          <span>Cinema 60 Hz Display Lock</span>
-          <button class="sw" id="sw-cinema" type="button"></button>
-        </div>
+        <div class="row"><span class="lbl">OS Power &amp; TDP</span><span class="val ok">Fedora Managed (Read-Only)</span></div>
+        <div class="row"><span class="lbl">Display Refresh</span><span class="val ok">Native OS (Untouched)</span></div>
         <div class="toggle-row" onclick="send('toggle_autohide')">
           <span>Auto-Hide Top Bar on Scroll</span>
           <button class="sw" id="sw-autohide" type="button"></button>
@@ -877,7 +939,7 @@ inline std::string powerHudHtmlDataUrl() {
           <button class="sw green" id="sw-perm-sound" type="button"></button>
         </div>
         <div class="toggle-row" onclick="send('toggle_perm', 'popups')">
-          <span>Popups &amp; New Tabs</span>
+          <span>Auto Popups (No Click)</span>
           <button class="sw green" id="sw-perm-popups" type="button"></button>
         </div>
         <button class="btn sm" id="btn-perm-reset" type="button" onclick="send('reset_site_perms')">Reset Current Site Permissions</button>
@@ -1021,8 +1083,6 @@ inline std::string powerHudHtmlDataUrl() {
     document.documentElement.setAttribute('data-theme', h.darkTheme === false ? 'light' : 'dark');
     document.getElementById('sw-adblock').className = 'sw green' + (h.adblockOn ? ' on' : '');
     document.getElementById('sw-autohide').className = 'sw' + (h.autohide ? ' on' : '');
-    document.getElementById('sw-turbo').className = 'sw' + (!h.batteryMode ? ' on' : '');
-    document.getElementById('sw-cinema').className = 'sw' + (h.cinema60 ? ' on' : '');
     const themeBtn = document.getElementById('btn-theme-mode');
     if (themeBtn && h.themeLabel) themeBtn.textContent = h.themeLabel;
 

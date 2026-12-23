@@ -1,0 +1,75 @@
+# Phase 2 Cloud Build Workflow: Custom AMD Zen 3 (-march=znver3) + Official PGO + ThinLTO + BOLT libcef.so
+# Trigger manually via GitHub Actions (`Actions -> Build Explorer Zen3 PGO+ThinLTO+BOLT libcef -> Run workflow`).
+# Requires a 32 GB+ RAM / 160 GB+ SSD runner (GitHub Larger Runner `ubuntu-24.04-16core` or `self-hosted`).
+# Install the resulting tarball onto your laptop with:
+#   ./update.sh --tarball cef_binary_*_minimal.tar.bz2
+
+name: Build Explorer Zen3 PGO+ThinLTO+BOLT libcef
+
+on:
+  workflow_dispatch:
+    inputs:
+      cef_branch:
+        description: 'CEF Chromium branch (8127 = Chromium 158)'
+        required: true
+        default: '8127'
+      target_arch:
+        description: 'CPU microarchitecture (-march/-mtune target)'
+        required: true
+        default: 'znver3'
+      enable_bolt:
+        description: 'Enable LLVM BOLT post-link optimization on libcef.so'
+        type: boolean
+        default: true
+      runner:
+        description: 'Runner label (e.g. ubuntu-24.04-16core or self-hosted)'
+        required: true
+        default: 'ubuntu-24.04-16core'
+
+jobs:
+  build-znver3-cef:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Chromium/CEF Linux build prerequisites + LLVM BOLT
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld llvm ninja-build pkg-config \
+            python3 git curl lbzip2 bzip2 xz-utils file \
+            libglib2.0-dev libgtk-3-dev libva-dev libdrm-dev libsystemd-dev \
+            libpulse-dev libcups2-dev libnss3-dev libxkbcommon-dev \
+            libwayland-dev libgbm-dev libasound2-dev libpango1.0-dev \
+            libatk1.0-dev libatk-bridge2.0-dev libatspi2.0-dev libpci-dev \
+            libxi-dev libxcursor-dev libxdamage-dev libxcomposite-dev \
+            libxrandr-dev libxtst-dev libxss-dev
+          # On Ubuntu, 'bolt' is Thunderbolt boltd; install LLVM BOLT package if available.
+          for pkg in llvm-bolt bolt-19 bolt-18; do
+            if apt-cache show "$pkg" >/dev/null 2>&1; then
+              sudo apt-get install -y --no-install-recommends "$pkg" && break
+            fi
+          done
+
+      - name: Fetch depot_tools
+        run: |
+          git clone https://chromium.googlesource.com/chromium/tools/depot_tools.git "$HOME/depot_tools"
+          echo "$HOME/depot_tools" >> "$GITHUB_PATH"
+
+      - name: Build Zen 3 + Official PGO + ThinLTO + BOLT libcef.so
+        env:
+          CEF_BRANCH: ${{ inputs.cef_branch }}
+          TARGET_ARCH: ${{ inputs.target_arch }}
+          ENABLE_BOLT: ${{ inputs.enable_bolt && '1' || '0' }}
+        run: |
+          bash engine-builder/build-znver3-cef.sh
+
+      - name: Upload drop-in libcef.so minimal tarball + SHA256
+        uses: actions/upload-artifact@v4
+        with:
+          name: explorer-libcef-${{ inputs.target_arch }}-branch-${{ inputs.cef_branch }}
+          retention-days: 30
+          path: |
+            cef-znver3-build/chromium/src/cef/binary_distrib/cef_binary_*_minimal.tar.bz2
+            cef-znver3-build/chromium/src/cef/binary_distrib/cef_binary_*_minimal.tar.bz2.sha256

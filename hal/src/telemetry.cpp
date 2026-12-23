@@ -64,6 +64,7 @@ std::optional<uint64_t> readU64(const fs::path& p) {
 
 LinuxTelemetryMonitor::LinuxTelemetryMonitor() {
     rapl_energy_uj_ = readablePath("/sys/class/powercap/intel-rapl:0/energy_uj");
+    platform_profile_path_ = readablePath("/sys/firmware/acpi/platform_profile");
 
     std::error_code ec;
     for (const auto& e : fs::directory_iterator("/sys/class/power_supply", ec)) {
@@ -94,6 +95,7 @@ LinuxTelemetryMonitor::LinuxTelemetryMonitor() {
             }
         }
     }
+    std::sort(fan_inputs_.begin(), fan_inputs_.end());
 
     for (const auto& e : fs::directory_iterator("/sys/class/drm", ec)) {
         auto name = e.path().filename().string();
@@ -118,11 +120,9 @@ TelemetrySnapshot LinuxTelemetryMonitor::sample() {
     std::lock_guard<std::mutex> lock(sample_mu_);
     TelemetrySnapshot out;
 
-    std::optional<bool> ac_on;
-    if (ac_online_) {
-        if (auto v = readU64(*ac_online_)) ac_on = (*v == 1);
-    }
+    // Fast-path: read Battery/status (~0.03ms) BEFORE Mains/online (~52ms ACPI EC _PSR call!).
     bool discharging = false;
+    bool charging = false;
     if (batt_status_) {
         auto st = readTrimmed(*batt_status_).value_or("");
         if (!st.empty()) out.batt_status_str = st;
@@ -130,13 +130,25 @@ TelemetrySnapshot LinuxTelemetryMonitor::sample() {
         std::transform(st_low.begin(), st_low.end(), st_low.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         discharging = (st_low == "discharging");
+        charging = (st_low == "charging");
     }
+    if (discharging) {
+        out.on_battery = true;
+    } else if (charging) {
+        out.on_battery = false;
+    } else {
+        std::optional<bool> ac_on;
+        if (ac_online_) {
+            if (auto v = readU64(*ac_online_)) ac_on = (*v == 1);
+        }
+        out.on_battery = (batt_status_.has_value() && ac_on.has_value() && !*ac_on);
+    }
+
     if (batt_capacity_) {
         if (auto cap = readU64(*batt_capacity_)) {
             out.batt_capacity_pct = static_cast<uint32_t>(std::min<uint64_t>(*cap, 100ULL));
         }
     }
-    out.on_battery = discharging || (batt_status_.has_value() && ac_on.has_value() && !*ac_on);
 
     if (auto pct = sampleCpuPercent()) out.cpu_percent = *pct;
     if (cpu_temp_mc_) {
@@ -165,17 +177,13 @@ TelemetrySnapshot LinuxTelemetryMonitor::sample() {
     }
     out.batt_watts = sampleBattWatts();
 
-    out.fan_rpms.reserve(fan_inputs_.size());
-    for (const auto& f : fan_inputs_) {
-        if (auto rpm = readU64(f)) {
-            uint32_t r = static_cast<uint32_t>(*rpm);
-            out.fan_rpms.push_back(r);
-            out.fan_rpm = out.fan_rpm.has_value() ? std::max(*out.fan_rpm, r) : r;
-        }
-    }
+    sampleFansAdaptive(out, std::chrono::milliseconds(4000));
 
     if (dgpu_runtime_status_) {
         out.dgpu_state = readTrimmed(*dgpu_runtime_status_);
+    }
+    if (platform_profile_path_) {
+        out.platform_profile = readTrimmed(*platform_profile_path_);
     }
 
     return out;
@@ -184,11 +192,8 @@ TelemetrySnapshot LinuxTelemetryMonitor::sample() {
 TelemetrySnapshot LinuxTelemetryMonitor::sampleLite() {
     std::lock_guard<std::mutex> lock(sample_mu_);
     TelemetrySnapshot out;
-    std::optional<bool> ac_on;
-    if (ac_online_) {
-        if (auto v = readU64(*ac_online_)) ac_on = (*v == 1);
-    }
     bool discharging = false;
+    bool charging = false;
     if (batt_status_) {
         char sbuf[64];
         ssize_t sn = readSmallFile(*batt_status_, sbuf, sizeof(sbuf));
@@ -199,22 +204,64 @@ TelemetrySnapshot LinuxTelemetryMonitor::sampleLite() {
                            (sbuf[2] == 's' || sbuf[2] == 'S') &&
                            (sbuf[3] == 'c' || sbuf[3] == 'C'));
         }
+        if (!discharging && sn >= 8) {
+            charging = ((sbuf[0] == 'C' || sbuf[0] == 'c') &&
+                        (sbuf[1] == 'h' || sbuf[1] == 'H') &&
+                        (sbuf[2] == 'a' || sbuf[2] == 'A') &&
+                        (sbuf[3] == 'r' || sbuf[3] == 'R'));
+        }
     }
-    out.on_battery = discharging || (batt_status_.has_value() && ac_on.has_value() && !*ac_on);
+    if (discharging) {
+        out.on_battery = true;
+    } else if (charging) {
+        out.on_battery = false;
+    } else {
+        std::optional<bool> ac_on;
+        if (ac_online_) {
+            if (auto v = readU64(*ac_online_)) ac_on = (*v == 1);
+        }
+        out.on_battery = (batt_status_.has_value() && ac_on.has_value() && !*ac_on);
+    }
     // Keep /proc/stat delta warm on the background thread (<4us stack read) so opening HUD shows instant 2s CPU%!
     if (auto pct = sampleCpuPercent()) out.cpu_percent = *pct;
     if (out.on_battery) {
         out.batt_watts = sampleBattWatts();
     }
-    out.fan_rpms.reserve(fan_inputs_.size());
+    // When HUD is closed, throttle slow ACPI/WMI fan sensors (>20ms read) to every 15s to save EC & battery.
+    sampleFansAdaptive(out, std::chrono::milliseconds(15000));
+    return out;
+}
+
+void LinuxTelemetryMonitor::sampleFansAdaptive(TelemetrySnapshot& out, std::chrono::milliseconds slow_ttl) {
+    if (fan_inputs_.empty()) return;
+
+    const auto now = std::chrono::steady_clock::now();
+    if (has_fan_cache_ && slow_fan_sensors_ && (now - last_fan_read_) < slow_ttl) {
+        out.fan_rpms = cached_fan_rpms_;
+        for (uint32_t r : out.fan_rpms) {
+            out.fan_rpm = out.fan_rpm.has_value() ? std::max(*out.fan_rpm, r) : r;
+        }
+        return;
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    cached_fan_rpms_.clear();
+    cached_fan_rpms_.reserve(fan_inputs_.size());
     for (const auto& f : fan_inputs_) {
         if (auto rpm = readU64(f)) {
             uint32_t r = static_cast<uint32_t>(*rpm);
-            out.fan_rpms.push_back(r);
+            cached_fan_rpms_.push_back(r);
             out.fan_rpm = out.fan_rpm.has_value() ? std::max(*out.fan_rpm, r) : r;
         }
     }
-    return out;
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0);
+    if (elapsed_ms.count() >= 20) {
+        slow_fan_sensors_ = true;
+    }
+    last_fan_read_ = std::chrono::steady_clock::now();
+    has_fan_cache_ = true;
+    out.fan_rpms = cached_fan_rpms_;
 }
 
 std::optional<float> LinuxTelemetryMonitor::sampleRaplWatts() {

@@ -78,9 +78,10 @@ if [[ ! -f "$CEF_DIR/Release/libcef.so" ]]; then
     bash "$SCRIPT_DIR/install-cef.sh"
 fi
 
-# 2. Build Brave adblock-rust static library (shield-brave)
+# 2. Build Brave adblock-rust static library (shield-brave) with native CPU codegen + fat LTO
 echo "Building Brave adblock-rust engine..."
-cargo build --release --manifest-path "$SCRIPT_DIR/shield-brave/Cargo.toml"
+RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=native" \
+    cargo build --release --manifest-path "$SCRIPT_DIR/shield-brave/Cargo.toml"
 
 CLANG_CC="$(command -v clang)"
 CLANG_CXX="$(command -v clang++)"
@@ -138,9 +139,10 @@ cmake -S "$SCRIPT_DIR" -B "$BUILD_DIR" -G Ninja \
 cmake --build "$BUILD_DIR" -j"$(nproc)"
 ctest --test-dir "$BUILD_DIR" --output-on-failure
 
-# 5. Install standalone binary alongside libcef.so + clean launcher (zero symlinks)
+# 5. Install stripped standalone release binary alongside libcef.so + clean launcher (zero symlinks)
 mkdir -p "$PREFIX/bin" "$PREFIX/share/applications" "$PREFIX/share/icons/hicolor/scalable/apps"
 install -p -m 755 "$BUILD_DIR/explorer" "$CEF_DIR/Release/explorer"
+strip --strip-unneeded "$CEF_DIR/Release/explorer" 2>/dev/null || true
 
 cat > "$PREFIX/bin/explorer" <<EOF
 #!/usr/bin/env bash
@@ -176,15 +178,35 @@ Exec=${PREFIX}/bin/explorer %U
 Icon=io.explorer.Browser
 Terminal=false
 Categories=Network;WebBrowser;
-MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
+Keywords=web;browser;internet;explorer;wayland;ryzen;fast;privacy;shield;
+MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;x-scheme-handler/about;x-scheme-handler/unknown;application/pdf;image/webp;
+Actions=new-window;
 StartupNotify=true
 StartupWMClass=explorer
+
+[Desktop Action new-window]
+Name=New Window
+Exec=${PREFIX}/bin/explorer
 EOF
 
 if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$DESKTOP_FILE"
 fi
+
+# Install desktop shortcut if ~/Desktop exists and mark it trusted for GNOME Files
+DESKTOP_DIR="${XDG_DESKTOP_DIR:-$HOME/Desktop}"
+if [[ -d "$DESKTOP_DIR" ]]; then
+    DESKTOP_SHORTCUT="$DESKTOP_DIR/Explorer.desktop"
+    install -p -m 755 "$DESKTOP_FILE" "$DESKTOP_SHORTCUT"
+    if command -v desktop-file-validate >/dev/null 2>&1; then
+        desktop-file-validate "$DESKTOP_SHORTCUT"
+    fi
+    if command -v gio >/dev/null 2>&1; then
+        gio set "$DESKTOP_SHORTCUT" metadata::trusted true 2>/dev/null || true
+    fi
+fi
+
 gtk-update-icon-cache -f -t "$PREFIX/share/icons/hicolor" 2>/dev/null || true
 update-desktop-database "$PREFIX/share/applications" 2>/dev/null || true
 
-echo "Explorer cleanly installed -> ${PREFIX}/bin/explorer (Blink+V8 + Clang PGO + Brave Shield + AES-256-GCM Vault + WebApps)"
+echo "Explorer cleanly installed -> ${PREFIX}/bin/explorer (Blink+V8 + Clang PGO + ThinLTO + Zen 3 + Brave Shield + AES-256-GCM Vault + WebApps)"

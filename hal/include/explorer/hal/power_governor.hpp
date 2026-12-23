@@ -1,10 +1,9 @@
 #pragma once
-// SOLID Interface Segregation: OS Power Governor (battery detection, timer slack, PPD AC Turbo hold).
+// SOLID Interface Segregation: Read-only OS Power Observer + Process-Local Timer Slack.
+// Strictly NEVER mutates Fedora/GNOME PowerProfiles (tuned-ppd) or ACPI TDP settings!
 
 #include <atomic>
 #include <functional>
-#include <mutex>
-#include <optional>
 #include <thread>
 
 namespace explorer::hal {
@@ -14,12 +13,13 @@ public:
     virtual ~IPowerGovernor() = default;
     virtual bool isOnBatteryBoot() const = 0;
     virtual bool applyTimerSlackNs(unsigned long ns) const = 0;
-    virtual void setPerformanceHoldAsync(bool hold) = 0;
+    /// No-op by design: OS power profiles & TDP belong strictly to Fedora/GNOME/TuneD.
+    virtual void setPerformanceHoldAsync(bool /*hold*/) {}
     virtual void startBatteryWatcher(std::function<void(bool)> on_change) = 0;
     virtual void shutdown() = 0;
 };
 
-/// Non-blocking Linux Power Governor backed by sysfs, prctl, and sd-bus (UPower + tuned-ppd).
+/// Read-only Linux AC/Battery observer (sysfs + UPower D-Bus) and process-local timer slack tuner.
 class LinuxPowerGovernor final : public IPowerGovernor {
 public:
     LinuxPowerGovernor() = default;
@@ -32,12 +32,6 @@ public:
     void shutdown() override;
 
 private:
-    std::mutex mu_;
-    void* ppd_bus_ = nullptr;
-    std::optional<uint32_t> ppd_cookie_;
-    bool ppd_desired_ = false;
-    bool ppd_in_flight_ = false;
-    std::thread ppd_thread_;
     std::atomic<bool> stop_watcher_{false};
     int wake_fd_ = -1;
     std::thread watcher_thread_;

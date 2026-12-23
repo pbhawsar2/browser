@@ -57,7 +57,7 @@ However, an end-to-end trace of **cold startup**, **Chromium's hot network IO th
 ### P0 — Critical Performance & Correctness Issues
 
 #### 1. `text-rendering: optimizeLegibility !important` Forced on Every Webpage (Direct Speedometer & Layout Penalty)
-- **Location:** [app/src/main.cpp](file:///home/piyush/Documents/browser/app/src/main.cpp#L248-L255)
+- **Location:** [app/src/main.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/main.cpp#L248-L255)
 - **Finding:** `kCssText` and `injectThemeCss()` inject `text-rendering: optimizeLegibility !important;` onto `html, body` of every website. In Blink/HarfBuzz, `optimizeLegibility` disables Chromium's fast text-shaping path and forces full OpenType kerning/ligature shaping on every text run, increasing layout CPU time and hurting Speedometer 3.1 (NewsSite, TodoMVC, Editor-CodeMirror) as well as heavy DOM pages (`amazon.in`, `robu.in`).
 - **Additionally:** `injectThemeCss()` injects the exact same CSS **twice** (both via `document.adoptedStyleSheets` at line 259 AND via a `<style id="__explorer_theme_css">` element at line 272), runs up to 4 times per load (`OnContextCreated`, multiple `readystatechange`, `DOMContentLoaded`, `load`), and executes `document.getElementById('__explorer_theme_css')` on **every single scroll event** (line 298).
 - **Fix:**
@@ -65,7 +65,7 @@ However, an end-to-end trace of **cold startup**, **Chromium's hot network IO th
   2. Use `adoptedStyleSheets` **OR** fallback `<style>` (not both), and remove the per-scroll `getElementById` check.
 
 #### 2. Unconditional `HeaderMap` Full Copy on Every HTTP Request *Before* Adblock Check
-- **Location:** [engine/src/cef_client.cpp](file:///home/piyush/Documents/browser/engine/src/cef_client.cpp#L291-L316)
+- **Location:** [engine/src/cef_client.cpp](file:///home/piyush/Documents/linux-apps/browser/engine/src/cef_client.cpp#L291-L316)
 - **Finding:** On Chromium's hot IO thread (`OnBeforeResourceLoad`), the code allocates and copies the entire `CefRequest::HeaderMap` (`std::multimap<CefString, CefString>`) out via `GetHeaderMap()`, erases `"Sec-GPC"` and `"DNT"` (case-sensitive!), inserts them, and copies the entire multimap back via `SetHeaderMap()` — **before** evaluating `shield_->evaluate(...)`.
   - Blocked ad/tracker requests pay full `HeaderMap` copy overhead twice only to be cancelled (`RV_CANCEL`) 15 lines later.
   - Even allowed requests copy every header (User-Agent, Cookie, Accept, Sec-CH-UA, etc.) twice instead of mutating two headers in-place.
@@ -78,12 +78,12 @@ However, an end-to-end trace of **cold startup**, **Chromium's hot network IO th
      ```
 
 #### 3. Always-On `scroll` + `mousemove` Listeners & IPC Spam When Auto-Hide Top Bar Is Disabled (Default)
-- **Location:** [app/src/main.cpp](file:///home/piyush/Documents/browser/app/src/main.cpp#L297-L312), [app/src/browser_window.cpp](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L1583-L1592)
+- **Location:** [app/src/main.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/main.cpp#L297-L312), [app/src/browser_window.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L1583-L1592)
 - **Finding:** `prefs_.autohide_topbar` defaults to `false`, yet `kPageUxHooksJs` unconditionally registers `window.addEventListener('scroll', ...)` (scheduling `requestAnimationFrame` + calling `__expTopbarReveal()` IPC) and `window.addEventListener('mousemove', ...)` (firing on every pointer pixel move) on **every single webpage**. The browser process then silently drops the IPC at `browser_window.cpp:1585`.
 - **Fix:** Pass `autohide_topbar` state (or a toggle message to active tabs) so `scroll`/`mousemove` listeners are only attached when `autohide_topbar == true`. This eliminates unnecessary renderer wakeups, rAF callbacks, and Mojo IPC traffic during scrolling on both Battery and AC.
 
 #### 4. Timer Slack Mismatch (`1 ns` vs `50 µs`) & Subprocesses Permanently Stuck at `1 ns` After Unplugging AC
-- **Location:** [app/src/main.cpp](file:///home/piyush/Documents/browser/app/src/main.cpp#L412-L425), [policy/src/power_policy.cpp](file:///home/piyush/Documents/browser/policy/src/power_policy.cpp#L41-L43), [app/src/browser_window.cpp](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L1816-L1818)
+- **Location:** [app/src/main.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/main.cpp#L412-L425), [policy/src/power_policy.cpp](file:///home/piyush/Documents/linux-apps/browser/policy/src/power_policy.cpp#L41-L43), [app/src/browser_window.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L1816-L1818)
 - **Finding:**
   1. `main.cpp:413` sets `1 ns` timer slack on AC boot (`applyTimerSlackNs(turbo ? 1UL : 2'000'000UL)`), while `PowerPolicyEngine::timerSlackNs()` returns `50'000UL` (`50 µs`) on AC. 150ms later, `syncSystemPower()` overwrites the browser UI thread to `50 µs`, leaving a contradiction between `main.cpp` and `policy/`.
   2. All Chromium subprocesses (GPU, renderers, network, utility) inherit `EXPLORER_TURBO_SLACK=1` and call `prctl(PR_SET_TIMERSLACK, 1UL)` in `main.cpp:424`.
@@ -97,7 +97,7 @@ However, an end-to-end trace of **cold startup**, **Chromium's hot network IO th
 ### P1 — High-Impact I/O Overhead, Startup Latency & Concurrency Bugs
 
 #### 5. Synchronous `hwmon` / `sysfs` / `/proc/stat` Polling on CEF UI Thread (`TID_UI`)
-- **Location:** [app/src/browser_window.cpp](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L823), [app/src/browser_window.cpp](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L1840-L1859), [hal/src/telemetry.cpp](file:///home/piyush/Documents/browser/hal/src/telemetry.cpp#L96-L248)
+- **Location:** [app/src/browser_window.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L823), [app/src/browser_window.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L1840-L1859), [hal/src/telemetry.cpp](file:///home/piyush/Documents/linux-apps/browser/hal/src/telemetry.cpp#L96-L248)
 - **Finding:**
   - `onTelemetryTick()` runs on `TID_UI` every 2s (AC or HUD open) / 5s (battery, HUD closed).
   - `sampleLite()` opens/reads/closes 5–7 files (`ac_online`, `batt_status`, `/proc/stat`, `power_now`/`voltage_now`+`current_now`, all `fan*_input`).
@@ -109,12 +109,12 @@ However, an end-to-end trace of **cold startup**, **Chromium's hot network IO th
   2. Replace `std::ifstream` + `std::istringstream` in `hal/src/telemetry.cpp` with `pread()` into a 256-byte stack buffer + `std::from_chars` (zero heap allocations per tick).
 
 #### 6. Synchronous `/proc/<pid>/task` Iteration & 30–60 Syscalls on `TID_UI` During Tab Switching
-- **Location:** [app/src/browser_window.cpp](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L1826-L1838), [hal/src/process_throttler.cpp](file:///home/piyush/Documents/browser/hal/src/process_throttler.cpp#L36-L63)
+- **Location:** [app/src/browser_window.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L1826-L1838), [hal/src/process_throttler.cpp](file:///home/piyush/Documents/linux-apps/browser/hal/src/process_throttler.cpp#L36-L63)
 - **Finding:** `activateTab()` → `reconcileRendererPriorities()` calls `LinuxProcessThrottler::setProcessIdleClass()` synchronously on `TID_UI`. For each transitioned renderer PID (15–30 threads), it iterates `/proc/<pid>/task` with `fs::directory_iterator`, parses TIDs with `std::stoi` (exception-throwing), and runs `SYS_ioprio_set` + `sched_setscheduler` per TID — 30–60 syscalls + `/proc` I/O on every tab switch.
 - **Fix:** Dispatch `std::vector<PidTransition>` to a background worker thread / CEF `TID_FILE_BACKGROUND`, and parse TIDs with `std::from_chars` (no `try/catch` per thread).
 
 #### 7. Cold-Startup Blocking Text Parse of EasyList/EasyPrivacy (~150–400 ms) & 3x Memory Duplication
-- **Location:** [app/src/main.cpp](file:///home/piyush/Documents/browser/app/src/main.cpp#L487-L488), [shield/src/content_shield.cpp](file:///home/piyush/Documents/browser/shield/src/content_shield.cpp#L143-L181), [shield-brave/src/lib.rs](file:///home/piyush/Documents/browser/shield-brave/src/lib.rs#L17-L26)
+- **Location:** [app/src/main.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/main.cpp#L487-L488), [shield/src/content_shield.cpp](file:///home/piyush/Documents/linux-apps/browser/shield/src/content_shield.cpp#L143-L181), [shield-brave/src/lib.rs](file:///home/piyush/Documents/linux-apps/browser/shield-brave/src/lib.rs#L17-L26)
 - **Finding:**
   - `BraveAdblockShield` constructor synchronously reads and parses all `filters/*.txt` files on the main thread **before** `CefInitialize()`. Once EasyList + EasyPrivacy + Peter Lowe (~100k+ rules, ~6 MB text) are downloaded, text parsing takes **150–400 ms on every cold boot**.
   - `loadCombinedRules()` builds a `std::ostringstream`, copies it to `std::string`, passes `const char*` to Rust, where `lib.rs:24` calls `rules_text.to_string()` (another ~6 MB heap copy) after scanning all lines once just to count them.
@@ -124,19 +124,19 @@ However, an end-to-end trace of **cold startup**, **Chromium's hot network IO th
   2. Replace `rule_count: RwLock<usize>` with `AtomicUsize`, and pass `(ptr, len)` slices to `explorer_brave_shield_new` / `reload` so Rust avoids `CStr::from_ptr` `strlen` scans.
 
 #### 8. Up to 60-Second Hang on Browser Exit During Filter List Update
-- **Location:** [shield/src/content_shield.cpp](file:///home/piyush/Documents/browser/shield/src/content_shield.cpp#L117-L165)
+- **Location:** [shield/src/content_shield.cpp](file:///home/piyush/Documents/linux-apps/browser/shield/src/content_shield.cpp#L117-L165)
 - **Finding:** `~BraveAdblockShield()` sets `shutting_down_ = true` and calls `worker.join()`. However, if `update_thread_` is currently blocked inside `waitpid(pid, ...)` waiting on `curl --max-time 20`, `shutting_down_` is not checked until `curl` finishes or times out (up to 20s per remaining list, or longer if DNS stalls).
 - **Fix:** Store the active child `pid_t` in `std::atomic<pid_t> active_curl_pid_{-1}` and send `::kill(pid, SIGTERM)` from `~BraveAdblockShield()` before `worker.join()`.
 
 #### 9. `MutterDisplayRefreshCtrl` Marks `applied_hz_` Even on Failure & Triggers Redundant Double D-Bus Roundtrip
-- **Location:** [hal/src/display_refresh.cpp](file:///home/piyush/Documents/browser/hal/src/display_refresh.cpp#L45-L250), [hal/src/display_refresh.cpp](file:///home/piyush/Documents/browser/hal/src/display_refresh.cpp#L284-L294)
+- **Location:** [hal/src/display_refresh.cpp](file:///home/piyush/Documents/linux-apps/browser/hal/src/display_refresh.cpp#L45-L250), [hal/src/display_refresh.cpp](file:///home/piyush/Documents/linux-apps/browser/hal/src/display_refresh.cpp#L284-L294)
 - **Finding:**
   1. `applyEdpRefreshSync()` returns `void`. If `GetCurrentState` or `ApplyMonitorsConfig` fails/times out, line 291 still sets `applied_hz_ = target`, silently suppressing future retries.
   2. When `ApplyMonitorsConfig` *succeeds*, Mutter emits `MonitorsChanged`, which fires `invalidateCache()` → `syncSystemPower()` → `setEdpRefreshRateAsync()`, spawning another thread and performing a second `GetCurrentState` D-Bus roundtrip just to confirm it's already at `target_hz`.
 - **Fix:** Return `bool` from `applyEdpRefreshSync()` and only update `applied_hz_` on success; also reuse a persistent `sd_bus*` or debounce `MonitorsChanged` for 500ms after self-initiated `ApplyMonitorsConfig`.
 
 #### 10. `PidThrottlePlanner` Loses Track of Shared/Pre-Throttled PIDs on Cross-Site Navigation
-- **Location:** [policy/src/throttle_planner.cpp](file:///home/piyush/Documents/browser/policy/src/throttle_planner.cpp#L5-L37)
+- **Location:** [policy/src/throttle_planner.cpp](file:///home/piyush/Documents/linux-apps/browser/policy/src/throttle_planner.cpp#L5-L37)
 - **Finding:** `registerTab(tab_id, pid)` initializes `TabPidInfo{pid, false}` blindly. If `pid` is already shared with an existing throttled background tab, `info.throttled` disagrees with the actual OS state of `pid`. Furthermore, `reconcile()` checks `if (info.throttled != want_throttled)` per-tab rather than tracking throttled state **per-PID** (`std::unordered_set<pid_t> throttled_pids_`). If Tab A (PID 100, `throttled=false`) and Tab B (PID 100, `throttled=true`) coexist, state can desync.
 - **Fix:** Track `std::unordered_map<uint64_t, pid_t> tab_pids_` and `std::unordered_set<pid_t> throttled_pids_` separately so PID scheduler state is always single-source-of-truth.
 
@@ -145,26 +145,26 @@ However, an end-to-end trace of **cold startup**, **Chromium's hot network IO th
 ### P2 — Medium Bugs, UI/DOM Efficiency & Resource Hygiene
 
 #### 11. Full Tab-Bar DOM Tear-Down & Favicon Reload on Any Background Tab Title Change
-- **Location:** [app/src/browser_window.cpp](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L868-L934), [app/src/browser_window.cpp](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L1478-L1490), [app/include/explorer/app/chrome_ui.hpp](file:///home/piyush/Documents/browser/app/include/explorer/app/chrome_ui.hpp#L451-L482)
+- **Location:** [app/src/browser_window.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L868-L934), [app/src/browser_window.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L1478-L1490), [app/include/explorer/app/chrome_ui.hpp](file:///home/piyush/Documents/linux-apps/browser/app/include/explorer/app/chrome_ui.hpp#L451-L482)
 - **Finding:**
   - Any background tab title change (e.g., Gmail/Slack/YouTube live counters) triggers `pushChromeState()`, which serializes all tabs, queries the vault (`findForOrigin()`), calls `window_->SetTitle()` unconditionally (even when unchanged — triggering Wayland `xdg_toplevel.set_title` commits), and runs `window.__updateChrome(...)`.
   - In `chrome_ui.hpp:454`, `tabBar.innerHTML = ''` destroys and recreates **all** tab DOM nodes and `<img>` favicons whenever any single tab's title or active state changes.
 - **Fix:** Cache `last_window_title_` in `BrowserWindow`; in `chrome_ui.hpp`, patch existing `.tab-pill` nodes in-place by `data-tab-id` (updating `.tab-title.textContent` and `.active` class) instead of `tabBar.innerHTML = ''`.
 
 #### 12. Repeated Base64 Encoding of Static HTML Data URLs
-- **Location:** [app/include/explorer/app/chrome_ui.hpp](file:///home/piyush/Documents/browser/app/include/explorer/app/chrome_ui.hpp#L43-L489), [app/include/explorer/app/chrome_ui.hpp](file:///home/piyush/Documents/browser/app/include/explorer/app/chrome_ui.hpp#L491-L1039), [app/include/explorer/app/start_page.hpp](file:///home/piyush/Documents/browser/app/include/explorer/app/start_page.hpp#L9-L167)
+- **Location:** [app/include/explorer/app/chrome_ui.hpp](file:///home/piyush/Documents/linux-apps/browser/app/include/explorer/app/chrome_ui.hpp#L43-L489), [app/include/explorer/app/chrome_ui.hpp](file:///home/piyush/Documents/linux-apps/browser/app/include/explorer/app/chrome_ui.hpp#L491-L1039), [app/include/explorer/app/start_page.hpp](file:///home/piyush/Documents/linux-apps/browser/app/include/explorer/app/start_page.hpp#L9-L167)
 - **Finding:** `topChromeHtmlDataUrl()`, `powerHudHtmlDataUrl()`, and `startPageDataUrl()` call `makeHtmlDataUrl(kHtml)` (base64-encoding 10–35 KB of HTML) on **every invocation** (e.g., every New Tab re-encodes `startPageDataUrl()`).
 - **Fix:** Cache in `static const std::string kUrl = makeHtmlDataUrl(kHtml); return kUrl;`.
 
 #### 13. WebApp Installer: Empty `favicon_url` Skips All Origin Fallbacks + 4x Sequential `magick` Spawns + Missing Cache Refresh on Uninstall
-- **Location:** [webapp/src/webapp_installer.cpp](file:///home/piyush/Documents/browser/webapp/src/webapp_installer.cpp#L178-L225), [webapp/src/webapp_installer.cpp](file:///home/piyush/Documents/browser/webapp/src/webapp_installer.cpp#L286-L295)
+- **Location:** [webapp/src/webapp_installer.cpp](file:///home/piyush/Documents/linux-apps/browser/webapp/src/webapp_installer.cpp#L178-L225), [webapp/src/webapp_installer.cpp](file:///home/piyush/Documents/linux-apps/browser/webapp/src/webapp_installer.cpp#L286-L295)
 - **Finding:**
   1. Origin icon fallbacks (`/apple-touch-icon.png`, `/favicon.ico`, Google s2) are nested inside `if (isValidHttpUrl(favicon_url))`, so calling `install()` with an empty `favicon_url` skips all icon discovery. Conversely, `browser_window.cpp:1303` synthesizes `orig + "/favicon.ico"`, causing `/favicon.ico` to be tried **twice** if it fails.
   2. Resizing spawns `magick` **4 separate times** (`256`, `128`, `64`, `48`) instead of a single `magick` invocation using `\( +clone -resize ... -write ... +delete \)`.
   3. `uninstall()` does not call `gtk-update-icon-cache` or `update-desktop-database`.
 
 #### 14. Signed `char` Undefined Behavior in `::tolower`
-- **Location:** [hal/src/gpu_isolator.cpp](file:///home/piyush/Documents/browser/hal/src/gpu_isolator.cpp#L49), [hal/src/power_governor.cpp](file:///home/piyush/Documents/browser/hal/src/power_governor.cpp#L143), [hal/src/telemetry.cpp](file:///home/piyush/Documents/browser/hal/src/telemetry.cpp#L83), [hal/src/telemetry.cpp](file:///home/piyush/Documents/browser/hal/src/telemetry.cpp#L108), [hal/src/telemetry.cpp](file:///home/piyush/Documents/browser/hal/src/telemetry.cpp#L169)
+- **Location:** [hal/src/gpu_isolator.cpp](file:///home/piyush/Documents/linux-apps/browser/hal/src/gpu_isolator.cpp#L49), [hal/src/power_governor.cpp](file:///home/piyush/Documents/linux-apps/browser/hal/src/power_governor.cpp#L143), [hal/src/telemetry.cpp](file:///home/piyush/Documents/linux-apps/browser/hal/src/telemetry.cpp#L83), [hal/src/telemetry.cpp](file:///home/piyush/Documents/linux-apps/browser/hal/src/telemetry.cpp#L108), [hal/src/telemetry.cpp](file:///home/piyush/Documents/linux-apps/browser/hal/src/telemetry.cpp#L169)
 - **Finding:** `std::transform(s.begin(), s.end(), s.begin(), ::tolower)` invokes UB if any byte is negative (signed `char` >= `0x80`). `navigation_policy.cpp:68` and `password_vault.cpp:131` already do this properly via `[](unsigned char c) { return static_cast<char>(std::tolower(c)); }`.
 
 ---
@@ -173,14 +173,14 @@ However, an end-to-end trace of **cold startup**, **Chromium's hot network IO th
 
 | Operation | File & Line | Current Thread | Frequency | Cost / Risk | Recommended Optimization |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `GetHeaderMap` + `SetHeaderMap` | [cef_client.cpp:295-301](file:///home/piyush/Documents/browser/engine/src/cef_client.cpp#L295-L301) | CEF IO Thread | Every HTTP/HTTPS req (~200/page) | 2 full multimap copies + allocs (even for blocked ads!) | Check Shield first; use `SetHeaderByName()` |
-| `telemetry->sample()` / `sampleLite()` | [browser_window.cpp:1846](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L1846) | **CEF UI Thread** | Every 2s / 5s | 5–15 sysfs/hwmon opens; EC mutex stalls (1–15ms) | Move to background thread + `pread()` stack buffer |
-| `setProcessIdleClass()` (`/proc/<pid>/task`) | [browser_window.cpp:1836](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L1836) | **CEF UI Thread** | Every tab switch / power change | `/proc` dir scan + 30–60 syscalls per renderer | Dispatch transitions to background worker |
-| `BraveAdblockShield` `.txt` load | [content_shield.cpp:145](file:///home/piyush/Documents/browser/shield/src/content_shield.cpp#L145) | **Main Thread (boot)** | Startup & filter update | 150–400ms text parse + ~25MB peak temp RAM | Binary `.dat` cache via `Engine::serialize_compressed()` |
-| `vault->findForOrigin()` / `listAll()` | [browser_window.cpp:885](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L885), [1059](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L1059) | CEF UI Thread | Every chrome update / 2s HUD tick | Copies all plaintext passwords into temp `vector` | Add `countForOrigin()` & `listMetadata()` (no passwords) |
-| `session_store_.saveAtomic()` | [browser_window.cpp:1883](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L1883) | CEF UI Thread | 600ms debounced | Synchronous file open/write/chmod/rename on UI thread | Acceptable if fast, or offload `saveAtomic` to `TID_FILE_BACKGROUND` |
-| `writeSecretFileAtomic0600()` | [password_vault.cpp:82-109](file:///home/piyush/Documents/browser/vault/src/password_vault.cpp#L82-L109) | CEF UI Thread | On vault save/delete | `fsync(fd)` without `EINTR` retry or parent dir `fsync` | Handle `EINTR` in `write()` loop; `fsync` parent dir |
-| `loadAppIconImage()` | [browser_window.cpp:259-287](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L259-L287) | CEF UI Thread | Once at startup | Clean, fast single PNG read | Good as-is |
+| `GetHeaderMap` + `SetHeaderMap` | [cef_client.cpp:295-301](file:///home/piyush/Documents/linux-apps/browser/engine/src/cef_client.cpp#L295-L301) | CEF IO Thread | Every HTTP/HTTPS req (~200/page) | 2 full multimap copies + allocs (even for blocked ads!) | Check Shield first; use `SetHeaderByName()` |
+| `telemetry->sample()` / `sampleLite()` | [browser_window.cpp:1846](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L1846) | **CEF UI Thread** | Every 2s / 5s | 5–15 sysfs/hwmon opens; EC mutex stalls (1–15ms) | Move to background thread + `pread()` stack buffer |
+| `setProcessIdleClass()` (`/proc/<pid>/task`) | [browser_window.cpp:1836](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L1836) | **CEF UI Thread** | Every tab switch / power change | `/proc` dir scan + 30–60 syscalls per renderer | Dispatch transitions to background worker |
+| `BraveAdblockShield` `.txt` load | [content_shield.cpp:145](file:///home/piyush/Documents/linux-apps/browser/shield/src/content_shield.cpp#L145) | **Main Thread (boot)** | Startup & filter update | 150–400ms text parse + ~25MB peak temp RAM | Binary `.dat` cache via `Engine::serialize_compressed()` |
+| `vault->findForOrigin()` / `listAll()` | [browser_window.cpp:885](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L885), [1059](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L1059) | CEF UI Thread | Every chrome update / 2s HUD tick | Copies all plaintext passwords into temp `vector` | Add `countForOrigin()` & `listMetadata()` (no passwords) |
+| `session_store_.saveAtomic()` | [browser_window.cpp:1883](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L1883) | CEF UI Thread | 600ms debounced | Synchronous file open/write/chmod/rename on UI thread | Acceptable if fast, or offload `saveAtomic` to `TID_FILE_BACKGROUND` |
+| `writeSecretFileAtomic0600()` | [password_vault.cpp:82-109](file:///home/piyush/Documents/linux-apps/browser/vault/src/password_vault.cpp#L82-L109) | CEF UI Thread | On vault save/delete | `fsync(fd)` without `EINTR` retry or parent dir `fsync` | Handle `EINTR` in `write()` loop; `fsync` parent dir |
+| `loadAppIconImage()` | [browser_window.cpp:259-287](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L259-L287) | CEF UI Thread | Once at startup | Clean, fast single PNG read | Good as-is |
 
 ---
 
@@ -208,14 +208,14 @@ Your goal is **performance with efficiency on Battery** and **highest performanc
 ## 6. Security & Privacy Audit
 
 1. **Untrusted Web Pages Can Call Injected Globals (`__expMediaState`, `__expLoginCapture`, `__expTopbarReveal`)**
-   - **Location:** [app/src/main.cpp](file:///home/piyush/Documents/browser/app/src/main.cpp#L105-L133), [app/src/main.cpp](file:///home/piyush/Documents/browser/app/src/main.cpp#L226-L237)
+   - **Location:** [app/src/main.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/main.cpp#L105-L133), [app/src/main.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/main.cpp#L226-L237)
    - **Risk:** Although `ContentPageBridgeHandler` properly verifies `browser_->GetMainFrame()->GetURL()` for login capture and exposes zero vault-read/chrome commands, any malicious webpage script can:
      - Call `window.__expMediaState(true)` to permanently exempt its renderer process from battery throttling.
      - Spam `window.__expLoginCapture("fake", "pass")` to pop up phishing "Save Login" indicators in the top bar.
    - **Fix:** Capture the native functions inside the IIFE closure and delete/hide them from `window`, OR implement scroll/media/form observation in C++ (`CefDOMVisitor` / isolated V8 world / `CefAudioHandler::OnAudioStreamStarted` for real audio detection instead of trusting JS `video/audio` DOM events!). Using `CefAudioHandler` (or Chromium's `OnAudioStateChange`) is both **tamper-proof** and removes the `play/pause/ended` DOM listeners completely!
 
 2. **Uncleansed Plaintext Passwords in Memory**
-   - **Location:** [app/src/browser_window.cpp](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L885), [1059](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L1059), [1193](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L1193); [vault/src/password_vault.cpp](file:///home/piyush/Documents/browser/vault/src/password_vault.cpp#L318-L333)
+   - **Location:** [app/src/browser_window.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L885), [1059](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L1059), [1193](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L1193); [vault/src/password_vault.cpp](file:///home/piyush/Documents/linux-apps/browser/vault/src/password_vault.cpp#L318-L333)
    - **Finding:**
      - `vault_save` (`browser_window.cpp:1193`) never calls `cleanseSecret(p)`.
      - `pushChromeState()` calls `findForOrigin()` and `pushHudState()` calls `listAll()`, copying plaintext passwords into heap vectors every 2 seconds and dropping them without `OPENSSL_cleanse`.
@@ -223,12 +223,12 @@ Your goal is **performance with efficiency on Battery** and **highest performanc
    - **Fix:** Add `countForOrigin()` and `listMetadata()` (origin + username only) to `IPasswordVault`; cleanse `p` in `vault_save`, old `e.password` on update, and removed entries on `remove()`.
 
 3. **Vault Master Key (`vault.key`) Stored Plaintext Next to `vault.enc`**
-   - **Location:** [vault/src/password_vault.cpp](file:///home/piyush/Documents/browser/vault/src/password_vault.cpp#L175-L219)
+   - **Location:** [vault/src/password_vault.cpp](file:///home/piyush/Documents/linux-apps/browser/vault/src/password_vault.cpp#L175-L219)
    - **Finding:** `vault.key` (`0600`) sits alongside `vault.enc` in `~/.local/share/explorer/`. Any process running under the same user UID or unencrypted home backup can trivially decrypt `vault.enc`.
    - **Recommendation:** Offer optional/default integration with Freedesktop Secret Service (`org.freedesktop.secrets` via `sd-bus`, which is already linked!) to store the 32-byte master key in GNOME Keyring / KWallet, falling back to `vault.key` only in headless/keyring-less sessions.
 
 4. **Fragile Custom JSON Extractor (`extractJsonField`) & Session Unescaper**
-   - **Location:** [app/src/browser_window.cpp](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L86-L142), [app/src/session_store.cpp](file:///home/piyush/Documents/browser/app/src/session_store.cpp#L68-L77)
+   - **Location:** [app/src/browser_window.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L86-L142), [app/src/session_store.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/session_store.cpp#L68-L77)
    - **Finding:**
      - `extractJsonField()` uses naive `json.find("\"key\":\"")`. A username or password containing `","password":"` can corrupt field extraction.
      - `appendUtf8Codepoint()` does not decode UTF-16 surrogate pairs (`\uD800`–`\uDFFF`), corrupting 4-byte UTF-8 characters (emoji) in credentials.
@@ -236,12 +236,12 @@ Your goal is **performance with efficiency on Battery** and **highest performanc
    - **Fix:** Use a proper lightweight JSON parser (e.g., CEF's built-in `CefParseJSON()` from `include/cef_parser.h` — zero new dependencies!).
 
 5. **TOCTOU `0644 → 0600` Window on `session.json` & `prefs.json`**
-   - **Location:** [app/src/session_store.cpp](file:///home/piyush/Documents/browser/app/src/session_store.cpp#L96-L111), [app/include/explorer/app/prefs_store.hpp](file:///home/piyush/Documents/browser/app/include/explorer/app/prefs_store.hpp#L46-L57)
+   - **Location:** [app/src/session_store.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/session_store.cpp#L96-L111), [app/include/explorer/app/prefs_store.hpp](file:///home/piyush/Documents/linux-apps/browser/app/include/explorer/app/prefs_store.hpp#L46-L57)
    - **Finding:** Temp files are created via `std::ofstream` (default umask `0644`) and only `chmod(..., 0600)`'d after closing.
    - **Fix:** Reuse the same `open(..., O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)` helper pattern already proven in `password_vault.cpp`.
 
 6. **Predictable `/tmp` Paths & `pipe()` Without `O_CLOEXEC`**
-   - **Location:** [webapp/src/webapp_installer.cpp](file:///home/piyush/Documents/browser/webapp/src/webapp_installer.cpp#L196), [install.sh](file:///home/piyush/Documents/browser/install.sh#L51), [app/src/browser_window.cpp](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L194-L225)
+   - **Location:** [webapp/src/webapp_installer.cpp](file:///home/piyush/Documents/linux-apps/browser/webapp/src/webapp_installer.cpp#L196), [install.sh](file:///home/piyush/Documents/linux-apps/browser/install.sh#L51), [app/src/browser_window.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L194-L225)
    - **Finding:**
      - `webapp_installer.cpp:196` writes downloads to `/tmp/<app_id>.<pid>.dl` (predictable path in sticky `/tmp`).
      - `install.sh:51` uses `/tmp/explorer_pgo_raw_$$` instead of `mktemp -d`.
@@ -249,7 +249,7 @@ Your goal is **performance with efficiency on Battery** and **highest performanc
    - **Fix:** Use `mkstemp`/`mkdtemp` (or `$XDG_RUNTIME_DIR`) for temp files; switch `runPasswordVerifierHelper` to `pipe2(pipefd, O_CLOEXEC)` + `posix_spawn` + `EINTR` retry.
 
 7. **Missing Checksum Verification in `update.sh` & `install-cef.sh`**
-   - **Location:** [update.sh](file:///home/piyush/Documents/browser/update.sh#L47-L68), [install-cef.sh](file:///home/piyush/Documents/browser/install-cef.sh#L20)
+   - **Location:** [update.sh](file:///home/piyush/Documents/linux-apps/browser/update.sh#L47-L68), [install-cef.sh](file:///home/piyush/Documents/linux-apps/browser/install-cef.sh#L20)
    - **Finding:** Spotify CDN's `index.json` provides a `sha1` digest for every CEF archive, but `update.sh` downloads and extracts `cef.tar.bz2` without verifying the hash.
    - **Fix:** Print `f["sha1"]` from `index.json` and run `sha1sum -c` before `tar -xjf`.
 
@@ -257,17 +257,17 @@ Your goal is **performance with efficiency on Battery** and **highest performanc
 
 ## 7. Stability, Concurrency & Lifecycle Audit
 
-1. **Detached `std::thread`s in `BrowserWindow`:** [app/src/browser_window.cpp](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L1232-L1240) (`vault_reveal`) and [1308-L1317](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L1308-L1317) (`webapp_install`) spawn `.detach()`ed threads. If the user closes the browser mid-operation, these threads can still be executing during `CefShutdown()` / static teardown. Track them in a joinable worker or `std::vector<std::thread>` joined in `~BrowserWindow()` (or use CEF's `CefPostTask(TID_FILE_USER_VISIBLE, ...)` / `CefPostTask(TID_FILE_BACKGROUND, ...)`!).
-2. **`LinuxPowerGovernor` & `MutterDisplayRefreshCtrl` `eventfd` Lifecycle:** [hal/src/power_governor.cpp](file:///home/piyush/Documents/browser/hal/src/power_governor.cpp#L259) and [hal/src/display_refresh.cpp](file:///home/piyush/Documents/browser/hal/src/display_refresh.cpp#L360) do not drain `wake_fd_` on wakeup. Safe today only because `shutdown()` closes `wake_fd_` and watchers are never restarted; draining `uint64_t v; read(wake_fd_, &v, sizeof(v));` makes them restart-safe.
+1. **Detached `std::thread`s in `BrowserWindow`:** [app/src/browser_window.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L1232-L1240) (`vault_reveal`) and [1308-L1317](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L1308-L1317) (`webapp_install`) spawn `.detach()`ed threads. If the user closes the browser mid-operation, these threads can still be executing during `CefShutdown()` / static teardown. Track them in a joinable worker or `std::vector<std::thread>` joined in `~BrowserWindow()` (or use CEF's `CefPostTask(TID_FILE_USER_VISIBLE, ...)` / `CefPostTask(TID_FILE_BACKGROUND, ...)`!).
+2. **`LinuxPowerGovernor` & `MutterDisplayRefreshCtrl` `eventfd` Lifecycle:** [hal/src/power_governor.cpp](file:///home/piyush/Documents/linux-apps/browser/hal/src/power_governor.cpp#L259) and [hal/src/display_refresh.cpp](file:///home/piyush/Documents/linux-apps/browser/hal/src/display_refresh.cpp#L360) do not drain `wake_fd_` on wakeup. Safe today only because `shutdown()` closes `wake_fd_` and watchers are never restarted; draining `uint64_t v; read(wake_fd_, &v, sizeof(v));` makes them restart-safe.
 3. **`LinuxPowerGovernor::setPerformanceHoldAsync` & `MutterDisplayRefreshCtrl::setEdpRefreshRateAsync` Thread-Per-Transition:** Both join `prev_worker` on the calling thread (`TID_UI`!) if a previous thread hasn't exited yet (`power_governor.cpp:204`, `display_refresh.cpp:297`). Even though `ppd_in_flight_` is false when `prev_worker` is moved, the OS thread may still be tearing down its stack — using a single persistent worker thread (or reusing the existing watcher thread's `poll()` loop via `eventfd`!) eliminates thread-spawn overhead AND removes `join()` from `TID_UI`.
 
 ---
 
 ## 8. Code Quality, Upgradability & Test Coverage Gaps
 
-1. **CMake Does Not Track `shield-brave` Rust Sources:** [CMakeLists.txt](file:///home/piyush/Documents/browser/CMakeLists.txt#L81-L88) links `shield-brave/target/release/libexplorer_shield_brave.a` statically without a custom target/dependency on `shield-brave/src/lib.rs` and `Cargo.toml`. Editing Rust code and running `cmake --build build` silently links a stale static library.
-2. **Hardcoded `-march=native` in CMake:** [CMakeLists.txt](file:///home/piyush/Documents/browser/CMakeLists.txt#L26) hardcodes `-march=native`. Exposing `option(EXPLORER_NATIVE_ARCH "Enable -march=native" ON)` preserves local Zen 3 performance while allowing portable distro/CI builds.
-3. **Duplicated JSON Escape Logic:** `escapeJson()` in [app/src/session_store.cpp](file:///home/piyush/Documents/browser/app/src/session_store.cpp#L15-L40) and `jsonEscape()` in [app/src/browser_window.cpp](file:///home/piyush/Documents/browser/app/src/browser_window.cpp#L56-L84) are identical copies.
+1. **CMake Does Not Track `shield-brave` Rust Sources:** [CMakeLists.txt](file:///home/piyush/Documents/linux-apps/browser/CMakeLists.txt#L81-L88) links `shield-brave/target/release/libexplorer_shield_brave.a` statically without a custom target/dependency on `shield-brave/src/lib.rs` and `Cargo.toml`. Editing Rust code and running `cmake --build build` silently links a stale static library.
+2. **Hardcoded `-march=native` in CMake:** [CMakeLists.txt](file:///home/piyush/Documents/linux-apps/browser/CMakeLists.txt#L26) hardcodes `-march=native`. Exposing `option(EXPLORER_NATIVE_ARCH "Enable -march=native" ON)` preserves local Zen 3 performance while allowing portable distro/CI builds.
+3. **Duplicated JSON Escape Logic:** `escapeJson()` in [app/src/session_store.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/session_store.cpp#L15-L40) and `jsonEscape()` in [app/src/browser_window.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/browser_window.cpp#L56-L84) are identical copies.
 4. **Unit Test Coverage Gaps:**
    - `engine/src/cef_flags.cpp` has **0 unit tests** (a lightweight fake/mock `CefCommandLine` test can verify AC vs Battery flags, `EXPLORER_DISABLE_TUNING=1`, `EXPLORER_GPU_BACKEND=vulkan|graphite`, and `AV1Decoder` gating).
    - `vault` tests don't test special-character / UTF-8 / emoji passwords through `extractJsonField` or `vault_save` roundtrips.
@@ -279,10 +279,10 @@ Your goal is **performance with efficiency on Battery** and **highest performanc
 ## 9. Prioritized Optimization Roadmap
 
 ### Phase 1 — Quick Wins (Highest ROI, Zero Architectural Risk)
-1. **Remove `text-rendering: optimizeLegibility !important`** from injected page CSS + deduplicate `<style>` vs `adoptedStyleSheets` + stop per-scroll `getElementById` ([app/src/main.cpp](file:///home/piyush/Documents/browser/app/src/main.cpp#L248-L309)). → *Immediate Speedometer 3.1 & scroll frame-time boost.*
-2. **Reorder `OnBeforeResourceLoad`:** run `shield_->evaluate()` first; replace `GetHeaderMap`/`SetHeaderMap` with `SetHeaderByName("Sec-GPC", "1", true)` & `SetHeaderByName("DNT", "1", true)` ([engine/src/cef_client.cpp](file:///home/piyush/Documents/browser/engine/src/cef_client.cpp#L291-L316)). → *Major CEF IO-thread allocation & latency reduction.*
-3. **Gate `scroll`/`mousemove` UX listeners on `prefs_.autohide_topbar`** ([app/src/main.cpp](file:///home/piyush/Documents/browser/app/src/main.cpp#L297-L312)). → *Zero wasted rAF/IPC on default config.*
-4. **Always enable `IntensiveWakeUpThrottling`** in `cef_flags.cpp`, unify AC timer slack to `50'000 ns` (`50 µs`), and tune battery V8 `--max-semi-space-size=16` ([engine/src/cef_flags.cpp](file:///home/piyush/Documents/browser/engine/src/cef_flags.cpp#L112-L145), [app/src/main.cpp](file:///home/piyush/Documents/browser/app/src/main.cpp#L413-L425)).
+1. **Remove `text-rendering: optimizeLegibility !important`** from injected page CSS + deduplicate `<style>` vs `adoptedStyleSheets` + stop per-scroll `getElementById` ([app/src/main.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/main.cpp#L248-L309)). → *Immediate Speedometer 3.1 & scroll frame-time boost.*
+2. **Reorder `OnBeforeResourceLoad`:** run `shield_->evaluate()` first; replace `GetHeaderMap`/`SetHeaderMap` with `SetHeaderByName("Sec-GPC", "1", true)` & `SetHeaderByName("DNT", "1", true)` ([engine/src/cef_client.cpp](file:///home/piyush/Documents/linux-apps/browser/engine/src/cef_client.cpp#L291-L316)). → *Major CEF IO-thread allocation & latency reduction.*
+3. **Gate `scroll`/`mousemove` UX listeners on `prefs_.autohide_topbar`** ([app/src/main.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/main.cpp#L297-L312)). → *Zero wasted rAF/IPC on default config.*
+4. **Always enable `IntensiveWakeUpThrottling`** in `cef_flags.cpp`, unify AC timer slack to `50'000 ns` (`50 µs`), and tune battery V8 `--max-semi-space-size=16` ([engine/src/cef_flags.cpp](file:///home/piyush/Documents/linux-apps/browser/engine/src/cef_flags.cpp#L112-L145), [app/src/main.cpp](file:///home/piyush/Documents/linux-apps/browser/app/src/main.cpp#L413-L425)).
 5. **Cache static HTML Data URLs** (`static const std::string`) in `chrome_ui.hpp` & `start_page.hpp`, and cache `last_window_title_` in `BrowserWindow`.
 6. **Add `countForOrigin()` & `listMetadata()`** to `IPasswordVault` + `cleanseSecret(p)` in `vault_save` + fix `::tolower` signed `char` UB.
 

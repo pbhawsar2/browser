@@ -40,20 +40,31 @@ void applyHardwareEngineFlags(CefRefPtr<CefCommandLine> cmd,
         gpu_backend = gb;
     }
     std::vector<std::string> enable_features = {
+        // Hardware AMD VCN 2.0 VA-API zero-copy decode & encode
         "AcceleratedVideoDecodeLinuxGL",
         "AcceleratedVideoDecodeLinuxZeroCopyGL",
-        "OverlayUnsupportedVideoSurfaces",
+        "AcceleratedVideoEncoder",
         "VaapiIgnoreDriverChecks",
-        "CanvasOopRasterization",
+        // Network & Page-Load Acceleration (binary-verified in Chromium/CEF 158.0.6)
+        "AsyncDns",
+        "UseDnsHttpsSvcb",
+        "HappyEyeballsV3",
+        "HttpCacheNoVarySearch",
+        "Prerender2",
         "BackForwardCache",
         "ParallelDownloading",
-        "WaylandPerSurfaceScale",
-        "WaylandUiScale",
-        "WebRTCPipeWireCapturer",
-        "OverlayScrollbars",
-        "ThreadedScrollPreventRenderingStarvation",
+        // Multi-core Zen 3 HTML/JS/WASM & LCP Render Acceleration (binary-verified in CEF 158.0.6)
+        "ThreadedPreloadScanner",
+        "BoostRenderProcessForLoading",
+        "PrecompileInlineScripts",
+        "LocalCompileHints",
+        "LCPCriticalPathPredictor",
+        "LCPPAutoPreconnectLcpOrigin",
         "WebAssemblyTiering",
         "WebAssemblyDynamicTiering",
+        // Native Wayland GNOME 51 UX
+        "WaylandTextInputV3",
+        "OverlayScrollbars",
     };
 
     const bool is_igpu_node = !hw.igpu_render_node.empty() &&
@@ -92,13 +103,16 @@ void applyHardwareEngineFlags(CefRefPtr<CefCommandLine> cmd,
         cmd->AppendSwitch("enable-smooth-scrolling");
     }
 
-    // 2. Strip Chrome background bloat / telemetry / sync / updater / ad-tracking APIs.
+    // 2. Strip Chrome background bloat / telemetry / sync / updater / crash-reporter / ad-tracking APIs.
     cmd->AppendSwitch("disable-background-networking");
     cmd->AppendSwitch("disable-component-update");
     cmd->AppendSwitch("disable-sync");
     cmd->AppendSwitch("disable-domain-reliability");
+    cmd->AppendSwitch("disable-breakpad");
     cmd->AppendSwitch("metrics-recording-only");
     cmd->AppendSwitch("no-pings");
+    // Generous 512 MiB NVMe HTTP cache keeps hot JS/CSS/font/image assets warm across sessions.
+    cmd->AppendSwitchWithValue("disk-cache-size", "536870912");
     // Prevent WebRTC from leaking local private LAN IPs while keeping video calls working.
     cmd->AppendSwitchWithValue("webrtc-ip-handling-policy", "default_public_interface_only");
 
@@ -117,8 +131,16 @@ void applyHardwareEngineFlags(CefRefPtr<CefCommandLine> cmd,
     bool turbo = !hw.on_battery || (std::getenv("EXPLORER_TURBO") != nullptr);
     // Always throttle background-tab timers so foreground tabs get peak CPU/L3 headroom on AC AND battery.
     enable_features.push_back("IntensiveWakeUpThrottling");
-    if (!turbo) {
-        enable_features.push_back("BatterySaverModeAlignWakeUps");
+    if (turbo) {
+        // On AC / Turbo, prioritize concurrent V8 Maglev/Sparkplug JIT + marking threads and 16 MiB
+        // scavenger nursery capacity across Zen 3's 16 threads (Empirically verified on Speedometer 3.1).
+        enable_features.push_back("V8ConcurrentMaglevHighPriorityThreads");
+        enable_features.push_back("V8ConcurrentSparkplugHighPriorityThreads");
+        enable_features.push_back("V8ConcurrentMarkingHighPriorityThreads");
+        enable_features.push_back("V8ScavengerHigherCapacity");
+    } else {
+        // Freeze idle background tabs on battery WITHOUT aligning active foreground timers
+        // (BatterySaverModeAlignWakeUps causes 16-32ms stutter on foreground infinite-scroll feeds).
         enable_features.push_back("ToggleFreezingOnBatterySaverMode");
     }
 
@@ -137,6 +159,11 @@ void applyHardwareEngineFlags(CefRefPtr<CefCommandLine> cmd,
     };
     if (media_policy.shouldDisableSoftwareAv1()) {
         disable_features.push_back("AV1Decoder");
+    }
+    if (gpu_backend != "vulkan" && gpu_backend != "graphite") {
+        // Also disable the Chromium Vulkan feature flag (not just --disable-vulkan) so
+        // Ozone Wayland does not log a GPU-process Vulkan incompatibility error on startup.
+        disable_features.push_back("Vulkan");
     }
 
     // 5. V8 GC/JIT tuning: honor explicit EXPLORER_V8_FLAGS override when provided;
